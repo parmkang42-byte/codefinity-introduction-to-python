@@ -118,7 +118,7 @@ def url_for_date(cfg: Config, day: date) -> str:
 def shot(page: Page, cfg: Config, name: str) -> None:
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
     try:
-        page.screenshot(path=str(cfg.out_dir / f"{name}.png"), full_page=True)
+        page.screenshot(path=str(cfg.out_dir / f"{name}.png"), full_page=True, timeout=5_000)
     except PlaywrightError as exc:
         log(f"screenshot {name} failed: {exc}")
 
@@ -154,10 +154,11 @@ def finish_sign_in(page: Page) -> None:
     # wait_for_url, not a sleep loop: in Playwright's sync API page.url only
     # updates while Playwright is running, so time.sleep() would see a stale URL.
     try:
-        page.wait_for_url(signed_in, timeout=30_000)
+        page.wait_for_url(signed_in, timeout=30_000, wait_until="commit")
     except PlaywrightError:
         log("still on the sign-in hand-off page after 30s; continuing anyway")
     log(f"after sign-in: {where(page)}")
+    log_session_state(page)
 
 
 NAV_TIMEOUT = 45_000  # Life Time's pages are heavy; runners are slow
@@ -168,7 +169,15 @@ def goto(page: Page, url: str) -> None:
     for attempt in range(3):
         try:
             # "commit" = server answered; then give the page time to build.
-            page.goto(url, wait_until="commit", timeout=NAV_TIMEOUT)
+            response = page.goto(url, wait_until="commit", timeout=NAV_TIMEOUT)
+            want = urllib.parse.urlsplit(url).path
+            if urllib.parse.urlsplit(page.url).path != want:
+                chain, req = [], response.request if response else None
+                while req is not None:
+                    chain.append(scrub(urllib.parse.urlsplit(req.url).path))
+                    req = req.redirected_from
+                log(f"asked for {scrub(want)} but got {scrub(urllib.parse.urlsplit(page.url).path)}"
+                    f" (server redirects: {' <- '.join(chain)})")
             break
         except PlaywrightError as exc:
             if "interrupted by another navigation" not in str(exc) or attempt == 2:
@@ -185,6 +194,7 @@ def where(page: Page) -> str:
         title = page.title()
     except PlaywrightError:
         title = "?"
+    title = re.sub(r"\s+(in|at|-)\s+[^|]+", " (club)", title)  # "... in Bellevue | Life Time"
     return scrub(f"{parts.scheme}://{parts.netloc}{parts.path}") + f"  title={title!r}"
 
 
@@ -192,7 +202,75 @@ def scrub(text: str) -> str:
     """Drop query strings/fragments from URLs in messages: they can carry
     one-time sign-in codes and account ids, and this repo's logs are public."""
     text = re.sub(r"(https?://[^\s\"'?#]+)[?#][^\s\"']*", r"\1?...", text)
-    return re.sub(r"/clubs/[^\s\"'?#]+?/[^\s\"'?#/]+/", "/clubs/.../", text)  # which club you use
+    # Hide which club: /clubs/<state>/<club>.html and /clubs/<state>/<club>/...
+    text = re.sub(r"/clubs/[^\s\"'?#/]+/[^\s\"'?#/]+\.html", "/clubs/(club).html", text)
+    return re.sub(r"/clubs/[^\s\"'?#/]+/[^\s\"'?#/]+/", "/clubs/(club)/", text)
+
+
+def log_session_state(page: Page) -> None:
+    """Log (without values) whether the site considers us signed in."""
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=NAV_TIMEOUT)
+    except PlaywrightError:
+        pass
+    signals = []
+    for label, pattern in (("'Log Out' link", r"log ?out|sign ?out"),
+                           ("'My Account' link", r"my account|my profile"),
+                           ("'Log In' link", r"^\s*(log ?in|sign ?in)\s*$")):
+        try:
+            loc = page.get_by_role("link", name=re.compile(pattern, re.I))
+            if loc.count() and loc.first.is_visible():
+                signals.append(label)
+        except PlaywrightError:
+            pass
+    try:
+        keys = page.evaluate("""() => [...Object.keys(localStorage), ...Object.keys(sessionStorage)]""")
+        # Just count MSAL token-cache entries; key names can contain account ids.
+        msal = sum(1 for k in keys if re.search(r"msal|idtoken|accesstoken|refreshtoken", k, re.I))
+    except PlaywrightError:
+        msal = "?"
+    log(f"session check: visible={signals or 'none found'}; token-cache entries in storage={msal}")
+
+
+BLOCKED_TYPES = {"image", "media", "font"}
+BLOCKED_HOSTS = re.compile(
+    r"google-analytics|googletagmanager|doubleclick|googlesyndication|facebook|fbcdn|"
+    r"hotjar|optimizely|demdex|omtrdc|everesttech|bing\.com|clarity\.ms|tiktok|"
+    r"pinterest|linkedin|twitter|criteo|nr-data|newrelic|fullstory|quantserve|"
+    r"adsrvr|scorecardresearch|yahoo|snapchat|reddit|youtube|vimeo", re.I)
+
+
+def install_blocking(context) -> None:
+    """Skip images/video/fonts and ad/analytics trackers: the bot doesn't need
+    them and they were keeping Life Time's pages 'loading' for 45s+."""
+    def handle(route, request=None):
+        request = request or route.request
+        if request.resource_type in BLOCKED_TYPES or BLOCKED_HOSTS.search(
+                urllib.parse.urlsplit(request.url).netloc):
+            route.abort()
+        else:
+            route.continue_()
+    context.route("**/*", handle)
+
+
+API_CALLS: dict[str, int] = {}
+
+
+def record_api_calls(page: Page) -> None:
+    """Remember which data endpoints the site calls (host+path only), so the
+    booking can later be done directly instead of through the slow pages."""
+    def on_request(request):
+        if request.resource_type in ("xhr", "fetch"):
+            parts = urllib.parse.urlsplit(request.url)
+            if not BLOCKED_HOSTS.search(parts.netloc):
+                key = scrub(f"{request.method} {parts.netloc}{parts.path}")
+                API_CALLS[key] = API_CALLS.get(key, 0) + 1
+    page.on("request", on_request)
+
+
+def log_api_calls() -> None:
+    interesting = [k for k in API_CALLS if re.search(r"api|book|resource|schedul|reserv|court", k, re.I)]
+    log(f"data calls seen ({len(API_CALLS)} total), booking-related: {interesting[:25]}")
 
 
 def click_submit(page: Page) -> None:
@@ -322,6 +400,7 @@ def describe_booking_page(page: Page) -> None:
         if TIME_TEXT.search(text) and clickables.nth(i).is_visible():
             times.append(text[:40])
     log(f"clickable times on page ({len(times)}): {times[:15]}")
+    log_api_calls()
     if not times:
         body = " ".join(page.locator("body").inner_text(timeout=3_000).split())
         found = TIME_TEXT.findall(body)
@@ -400,7 +479,9 @@ def main() -> int:
         context = browser.new_context(
             timezone_id=cfg.timezone, locale="en-US", user_agent=ua,
             viewport={"width": 1280, "height": 900})
+        install_blocking(context)
         page = context.new_page()
+        record_api_calls(page)
         page.set_default_timeout(15_000)
         page.set_default_navigation_timeout(NAV_TIMEOUT)
         try:
