@@ -147,7 +147,9 @@ def finish_sign_in(page: Page) -> None:
     login, so wait until we've left both the auth host and /login/."""
     def signed_in(url: str) -> bool:
         parts = urllib.parse.urlsplit(url)
-        return "auth." not in parts.netloc and "/login" not in parts.path.lower()
+        # MSAL may bounce back to login.html afterwards, so don't treat
+        # every /login path as "still signing in" - only the hand-off page.
+        return "auth." not in parts.netloc and "landing" not in parts.path.lower()
 
     # wait_for_url, not a sleep loop: in Playwright's sync API page.url only
     # updates while Playwright is running, so time.sleep() would see a stale URL.
@@ -155,28 +157,42 @@ def finish_sign_in(page: Page) -> None:
         page.wait_for_url(signed_in, timeout=30_000)
     except PlaywrightError:
         log("still on the sign-in hand-off page after 30s; continuing anyway")
-    try:
-        page.wait_for_load_state("networkidle", timeout=10_000)
-    except PlaywrightError:
-        pass
+    log(f"after sign-in: {where(page)}")
+
+
+NAV_TIMEOUT = 45_000  # Life Time's pages are heavy; runners are slow
 
 
 def goto(page: Page, url: str) -> None:
-    """page.goto that tolerates the site's own redirects interrupting us."""
+    """page.goto that tolerates slow pages and the site's own redirects."""
     for attempt in range(3):
         try:
-            page.goto(url, wait_until="domcontentloaded")
-            return
+            # "commit" = server answered; then give the page time to build.
+            page.goto(url, wait_until="commit", timeout=NAV_TIMEOUT)
+            break
         except PlaywrightError as exc:
             if "interrupted by another navigation" not in str(exc) or attempt == 2:
                 raise
-            page.wait_for_load_state("domcontentloaded")
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=NAV_TIMEOUT)
+    except PlaywrightError:
+        log(f"page still loading after {NAV_TIMEOUT // 1000}s; carrying on: {where(page)}")
+
+
+def where(page: Page) -> str:
+    parts = urllib.parse.urlsplit(page.url)
+    try:
+        title = page.title()
+    except PlaywrightError:
+        title = "?"
+    return scrub(f"{parts.scheme}://{parts.netloc}{parts.path}") + f"  title={title!r}"
 
 
 def scrub(text: str) -> str:
     """Drop query strings/fragments from URLs in messages: they can carry
     one-time sign-in codes and account ids, and this repo's logs are public."""
-    return re.sub(r"(https?://[^\s\"'?#]+)[?#][^\s\"']*", r"\1?...", text)
+    text = re.sub(r"(https?://[^\s\"'?#]+)[?#][^\s\"']*", r"\1?...", text)
+    return re.sub(r"/clubs/[^\s\"'?#]+?/[^\s\"'?#/]+/", "/clubs/.../", text)  # which club you use
 
 
 def click_submit(page: Page) -> None:
@@ -236,8 +252,7 @@ def describe_page(page: Page) -> None:
     Deliberately avoids dumping the whole page (the repo's logs are public);
     GitHub also masks secret values if the site echoes them.
     """
-    parts = urllib.parse.urlsplit(page.url)
-    log(f"page is at {parts.netloc}{parts.path}  title={page.title()!r}")
+    log(f"page is at {where(page)}")
     try:
         body = page.locator("body").inner_text(timeout=3_000)
     except PlaywrightError:
@@ -280,11 +295,37 @@ def grab_slot(page: Page, cfg: Config, url: str) -> bool:
             slot.first.wait_for(state="visible", timeout=4_000)
         except PlaywrightError:
             log(f"attempt {attempt}: {cfg.target_time} not bookable yet")
+            if attempt == 1:
+                describe_booking_page(page)
             continue
         log(f"attempt {attempt}: found {cfg.target_time}, clicking")
         slot.first.click()
         return True
     return False
+
+
+TIME_TEXT = re.compile(r"\b\d{1,2}:\d{2}\s*[AP]M\b", re.I)
+
+
+def describe_booking_page(page: Page) -> None:
+    """Log the page and the clickable times on it, to tune the matching."""
+    log(f"booking page: {where(page)}")
+    if page.locator("input[type=password]:visible").count():
+        log("booking page is asking for a password - the login session didn't stick")
+    clickables = page.locator("a, button, [role=button]")
+    times = []
+    for i in range(min(clickables.count(), 300)):
+        try:
+            text = " ".join(clickables.nth(i).inner_text(timeout=500).split())
+        except PlaywrightError:
+            continue
+        if TIME_TEXT.search(text) and clickables.nth(i).is_visible():
+            times.append(text[:40])
+    log(f"clickable times on page ({len(times)}): {times[:15]}")
+    if not times:
+        body = " ".join(page.locator("body").inner_text(timeout=3_000).split())
+        found = TIME_TEXT.findall(body)
+        log(f"times anywhere in page text: {found[:15]}")
 
 
 def finish_booking(page: Page, cfg: Config, dry_run: bool) -> str:
@@ -361,6 +402,7 @@ def main() -> int:
             viewport={"width": 1280, "height": 900})
         page = context.new_page()
         page.set_default_timeout(15_000)
+        page.set_default_navigation_timeout(NAV_TIMEOUT)
         try:
             if not args.now:
                 # Log in ~3 min early so the session is fresh but ready.
@@ -377,6 +419,10 @@ def main() -> int:
             result = finish_booking(page, cfg, args.dry_run)
         except Exception as exc:
             shot(page, cfg, "error")
+            try:
+                describe_page(page)
+            except Exception:
+                pass
             notify(cfg, "Tennis booking FAILED", scrub(f"{target:%a %b %d} {cfg.target_time}: {exc}"))
             return 1
         finally:
