@@ -140,12 +140,53 @@ def login(page: Page, cfg: Config) -> None:
     user.fill(cfg.username)
     page.locator("input[type=password]").first.fill(cfg.password)
     page.get_by_role("button", name=re.compile(r"log ?in|sign ?in", re.I)).first.click()
+    # Success = the password box is gone (we navigated away, or the login
+    # form was replaced in place). An error or bot check leaves it showing.
+    password = page.locator("input[type=password]")
+    deadline = time_mod.monotonic() + 30
+    while time_mod.monotonic() < deadline:
+        time_mod.sleep(0.5)
+        try:
+            if not password.count() or not password.first.is_visible():
+                log("logged in")
+                return
+        except PlaywrightError:
+            pass  # page mid-navigation
+    shot(page, cfg, "login-failed")
+    describe_page(page)
+    raise RuntimeError("Login did not complete - see 'page says' lines above")
+
+
+BLOCK_HINTS = re.compile(
+    r"captcha|verify you are (a )?human|access denied|unusual (activity|traffic)|"
+    r"verification code|one-time (pass)?code|check your (email|phone)", re.I)
+
+
+def describe_page(page: Page) -> None:
+    """Log where the browser ended up and any error text, for debugging.
+
+    Deliberately avoids dumping the whole page (the repo's logs are public);
+    GitHub also masks secret values if the site echoes them.
+    """
+    parts = urllib.parse.urlsplit(page.url)
+    log(f"page is at {parts.netloc}{parts.path}  title={page.title()!r}")
     try:
-        page.wait_for_url(lambda url: "login" not in url.lower(), timeout=30_000)
+        body = page.locator("body").inner_text(timeout=3_000)
     except PlaywrightError:
-        shot(page, cfg, "login-failed")
-        raise RuntimeError("Login did not complete - check LT_USERNAME/LT_PASSWORD")
-    log("logged in")
+        body = ""
+    if match := BLOCK_HINTS.search(body):
+        log(f"page says (bot check / 2-step?): ...{body[max(0, match.start() - 80):match.end() + 80]!r}...")
+    errors = page.locator("[role=alert], .error, .alert, [class*=error i], [class*=invalid i]")
+    for i in range(min(errors.count(), 5)):
+        try:
+            text = errors.nth(i).inner_text(timeout=1_000).strip()
+        except PlaywrightError:
+            continue
+        if text:
+            log(f"page says: {text[:200]!r}")
+    for frame in page.frames[1:]:
+        if re.search(r"captcha|challenge|turnstile|akamai|perimeterx|px-", frame.url, re.I):
+            log(f"page has a bot-check frame: {urllib.parse.urlsplit(frame.url).netloc}")
 
 
 def slot_locator(page: Page, cfg: Config):
@@ -234,8 +275,18 @@ def main() -> int:
 
     url = url_for_date(cfg, target)
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context(timezone_id=cfg.timezone, viewport={"width": 1280, "height": 900})
+        # channel="chromium" = full Chrome in new headless mode, which looks far
+        # more like a normal browser to bot filters than the stripped-down
+        # headless shell; the UA drops the "HeadlessChrome" giveaway.
+        browser = p.chromium.launch(
+            channel="chromium", headless=True,
+            args=["--disable-blink-features=AutomationControlled"])
+        probe = browser.new_page()
+        ua = probe.evaluate("navigator.userAgent").replace("HeadlessChrome", "Chrome")
+        probe.close()
+        context = browser.new_context(
+            timezone_id=cfg.timezone, locale="en-US", user_agent=ua,
+            viewport={"width": 1280, "height": 900})
         page = context.new_page()
         page.set_default_timeout(15_000)
         try:
