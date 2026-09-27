@@ -166,7 +166,7 @@ NAV_TIMEOUT = 45_000  # Life Time's pages are heavy; runners are slow
 
 def goto(page: Page, url: str) -> None:
     """page.goto that tolerates slow pages and the site's own redirects."""
-    for attempt in range(3):
+    for attempt in range(4):
         try:
             # "commit" = server answered; then give the page time to build.
             response = page.goto(url, wait_until="commit", timeout=NAV_TIMEOUT)
@@ -180,8 +180,12 @@ def goto(page: Page, url: str) -> None:
                     f" (server redirects: {' <- '.join(chain)})")
             break
         except PlaywrightError as exc:
-            if "interrupted by another navigation" not in str(exc) or attempt == 2:
+            # The page we're leaving can still be running its own redirect
+            # (Life Time's club page does); that cancels ours. Let it land, retry.
+            if attempt == 3 or not re.search(r"interrupted by another navigation|ERR_ABORTED", str(exc)):
                 raise
+            log(f"navigation cancelled by the site's own redirect; retrying ({attempt + 1}/3)")
+            page.wait_for_timeout(2_000)
     try:
         page.wait_for_load_state("domcontentloaded", timeout=NAV_TIMEOUT)
     except PlaywrightError:
@@ -210,7 +214,7 @@ def scrub(text: str) -> str:
 def log_session_state(page: Page) -> None:
     """Log (without values) whether the site considers us signed in."""
     try:
-        page.wait_for_load_state("domcontentloaded", timeout=NAV_TIMEOUT)
+        page.wait_for_load_state("domcontentloaded", timeout=10_000)
     except PlaywrightError:
         pass
     signals = []
