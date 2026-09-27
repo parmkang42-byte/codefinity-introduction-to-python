@@ -140,6 +140,45 @@ USERNAME_FIELDS = ", ".join(
         "input[name*=user i]", "input[id*=user i]", "input[name*=email i]"))
 
 
+def finish_sign_in(page: Page) -> None:
+    """After B2C accepts the password it bounces to my.lifetime.life/login/
+    landing.html#code=..., whose script trades the code for a session and
+    then redirects again. Navigating away before that finishes aborts the
+    login, so wait until we've left both the auth host and /login/."""
+    def signed_in(url: str) -> bool:
+        parts = urllib.parse.urlsplit(url)
+        return "auth." not in parts.netloc and "/login" not in parts.path.lower()
+
+    # wait_for_url, not a sleep loop: in Playwright's sync API page.url only
+    # updates while Playwright is running, so time.sleep() would see a stale URL.
+    try:
+        page.wait_for_url(signed_in, timeout=30_000)
+    except PlaywrightError:
+        log("still on the sign-in hand-off page after 30s; continuing anyway")
+    try:
+        page.wait_for_load_state("networkidle", timeout=10_000)
+    except PlaywrightError:
+        pass
+
+
+def goto(page: Page, url: str) -> None:
+    """page.goto that tolerates the site's own redirects interrupting us."""
+    for attempt in range(3):
+        try:
+            page.goto(url, wait_until="domcontentloaded")
+            return
+        except PlaywrightError as exc:
+            if "interrupted by another navigation" not in str(exc) or attempt == 2:
+                raise
+            page.wait_for_load_state("domcontentloaded")
+
+
+def scrub(text: str) -> str:
+    """Drop query strings/fragments from URLs in messages: they can carry
+    one-time sign-in codes and account ids, and this repo's logs are public."""
+    return re.sub(r"(https?://[^\s\"'?#]+)[?#][^\s\"']*", r"\1?...", text)
+
+
 def click_submit(page: Page) -> None:
     submit = page.locator("#next:visible")  # B2C's submit button
     if not submit.count():
@@ -173,9 +212,10 @@ def login(page: Page, cfg: Config) -> None:
     password = page.locator("input[type=password]")
     deadline = time_mod.monotonic() + 30
     while time_mod.monotonic() < deadline:
-        time_mod.sleep(0.5)
+        page.wait_for_timeout(500)
         try:
             if not password.count() or not password.first.is_visible():
+                finish_sign_in(page)
                 log("logged in")
                 return
         except PlaywrightError:
@@ -234,7 +274,7 @@ def grab_slot(page: Page, cfg: Config, url: str) -> bool:
     attempt = 0
     while time_mod.monotonic() < deadline:
         attempt += 1
-        page.goto(url, wait_until="domcontentloaded")
+        goto(page, url)
         slot = slot_locator(page, cfg)
         try:
             slot.first.wait_for(state="visible", timeout=4_000)
@@ -251,7 +291,7 @@ def finish_booking(page: Page, cfg: Config, dry_run: bool) -> str:
     """Walk the confirmation screens.  Returns a human-readable result."""
     for step in range(6):
         page.wait_for_load_state("domcontentloaded")
-        time_mod.sleep(0.5)
+        page.wait_for_timeout(500)
         body = page.locator("body").inner_text()
         if SUCCESS_TEXT.search(body):
             shot(page, cfg, "success")
@@ -326,7 +366,7 @@ def main() -> int:
                 # Log in ~3 min early so the session is fresh but ready.
                 sleep_until(window.open_at - timedelta(minutes=3))
             login(page, cfg)
-            page.goto(url, wait_until="domcontentloaded")
+            goto(page, url)
             shot(page, cfg, "booking-page-before-open")
             if not args.now:
                 log(f"waiting for {window.open_at:%H:%M:%S %Z}")
@@ -337,7 +377,7 @@ def main() -> int:
             result = finish_booking(page, cfg, args.dry_run)
         except Exception as exc:
             shot(page, cfg, "error")
-            notify(cfg, "Tennis booking FAILED", f"{target:%a %b %d} {cfg.target_time}: {exc}")
+            notify(cfg, "Tennis booking FAILED", scrub(f"{target:%a %b %d} {cfg.target_time}: {exc}"))
             return 1
         finally:
             browser.close()
