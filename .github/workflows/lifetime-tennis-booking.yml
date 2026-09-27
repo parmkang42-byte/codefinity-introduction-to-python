@@ -1,0 +1,76 @@
+name: Life Time tennis booking
+
+on:
+  schedule:
+    # Window opens Friday 08:00 Pacific = 15:00 UTC (PDT) or 16:00 UTC (PST).
+    # Fire ~70 min before each; the script lets exactly one of them act.
+    # Change these if your club's open time or timezone differs (see README).
+    - cron: "50 13,14 * * 5"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Stop before the final confirm click"
+        type: boolean
+        default: true
+      now:
+        description: "Don't wait for the window (book/test immediately)"
+        type: boolean
+        default: true
+      date:
+        description: "Override target date YYYY-MM-DD (blank = next Saturday in window)"
+        required: false
+
+concurrency:
+  group: lifetime-tennis-booking
+  cancel-in-progress: false
+
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: lifetime_tennis_booker
+    env:
+      LT_USERNAME: ${{ secrets.LT_USERNAME }}
+      LT_PASSWORD: ${{ secrets.LT_PASSWORD }}
+      LT_BOOKING_URL: ${{ secrets.LT_BOOKING_URL }}
+      NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+      LT_TIMEZONE: ${{ vars.LT_TIMEZONE || 'America/Los_Angeles' }}
+      LT_TARGET_WEEKDAY: ${{ vars.LT_TARGET_WEEKDAY || 'saturday' }}
+      LT_TARGET_TIME: ${{ vars.LT_TARGET_TIME || '8:00 AM' }}
+      LT_OPEN_TIME: ${{ vars.LT_OPEN_TIME || '08:00' }}
+      LT_DAYS_AHEAD: ${{ vars.LT_DAYS_AHEAD || '8' }}
+      LT_PREFERRED_COURTS: ${{ vars.LT_PREFERRED_COURTS }}
+      # Only scheduled runs need the DST de-duplication guard.
+      LT_MIN_LEAD_MINUTES: ${{ github.event_name == 'schedule' && '15' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest -q test_schedule.py
+      - name: Book
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_DRY_RUN: ${{ inputs.dry_run }}
+          IN_NOW: ${{ inputs.now }}
+          IN_DATE: ${{ inputs.date }}
+        run: |
+          args=()
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            [ "$IN_DRY_RUN" = "true" ] && args+=(--dry-run)
+            [ "$IN_NOW" = "true" ] && args+=(--now)
+            [ -n "$IN_DATE" ] && args+=(--date "$IN_DATE")
+          fi
+          python booker.py "${args[@]}"
+      # Screenshots can show your name/membership; this repo is public, so
+      # they're only uploaded if you set the repo variable LT_UPLOAD_SCREENSHOTS=true.
+      - if: always() && vars.LT_UPLOAD_SCREENSHOTS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: lifetime_tennis_booker/out/
+          retention-days: 3

@@ -1,0 +1,268 @@
+"""Book a Life Time tennis court the moment the reservation window opens.
+
+Drives the my.lifetime.life website (the same backend the Android app uses)
+with a headless Chromium via Playwright.  All settings come from environment
+variables so that secrets never live in the repo; see README.md.
+
+Usage:
+    python booker.py              # wait for the window, then book
+    python booker.py --dry-run    # go as far as the confirm button, don't click it
+    python booker.py --now        # skip the wait (e.g. testing on an open day)
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+import time as time_mod
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Page, sync_playwright
+
+from schedule import WEEKDAYS, decide, next_window, now_in, parse_hhmm
+
+LOGIN_URL = "https://my.lifetime.life/login.html"
+
+# Text patterns for the steps after picking a time slot.  The site's wording
+# changes occasionally; tweak these after a --dry-run if a step stalls.
+CONFIRM_BUTTON = re.compile(r"^\s*(reserve|book|confirm|finish|complete|submit)\b", re.I)
+AGREE_LABEL = re.compile(r"agree|terms|waiver|acknowledge", re.I)
+SUCCESS_TEXT = re.compile(r"confirmed|you'?re all set|reservation (is )?complete|successfully|see you", re.I)
+FAILURE_TEXT = re.compile(
+    r"no longer available|already (have|has) a reservation|limit (reached|exceeded)|"
+    r"maximum (number of )?reservations|unable to (book|reserve|complete)", re.I)
+
+
+@dataclass
+class Config:
+    username: str
+    password: str
+    booking_url: str
+    timezone: str
+    target_weekday: int
+    target_time: str          # as shown on the site, e.g. "8:00 AM"
+    days_ahead: int
+    open_time: str            # local "HH:MM" the window opens
+    date_param: str
+    date_format: str
+    preferred_courts: list[str]
+    min_lead: timedelta
+    max_lead: timedelta
+    late_grace: timedelta
+    retry_seconds: int
+    ntfy_topic: str | None
+    out_dir: Path
+
+    @classmethod
+    def from_env(cls) -> "Config":
+        def env(name: str, default: str | None = None) -> str:
+            value = os.environ.get(name, default)
+            if value is None or value == "":
+                sys.exit(f"Missing required setting {name}")
+            return value
+
+        courts = os.environ.get("LT_PREFERRED_COURTS", "")
+        return cls(
+            username=env("LT_USERNAME"),
+            password=env("LT_PASSWORD"),
+            booking_url=env("LT_BOOKING_URL"),
+            timezone=env("LT_TIMEZONE", "America/Los_Angeles"),
+            target_weekday=WEEKDAYS[env("LT_TARGET_WEEKDAY", "saturday").lower()],
+            target_time=env("LT_TARGET_TIME", "8:00 AM"),
+            days_ahead=int(env("LT_DAYS_AHEAD", "8")),
+            open_time=env("LT_OPEN_TIME", "08:00"),
+            date_param=env("LT_DATE_PARAM", "date"),
+            date_format=env("LT_DATE_FORMAT", "%Y-%m-%d"),
+            preferred_courts=[c.strip() for c in courts.split(",") if c.strip()],
+            min_lead=timedelta(minutes=float(env("LT_MIN_LEAD_MINUTES", "0"))),
+            max_lead=timedelta(minutes=float(env("LT_MAX_LEAD_MINUTES", "100"))),
+            late_grace=timedelta(minutes=float(env("LT_LATE_GRACE_MINUTES", "10"))),
+            retry_seconds=int(env("LT_RETRY_SECONDS", "180")),
+            ntfy_topic=os.environ.get("NTFY_TOPIC") or None,
+            out_dir=Path(env("LT_OUT_DIR", "out")),
+        )
+
+
+def log(msg: str) -> None:
+    print(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] {msg}", flush=True)
+
+
+def notify(cfg: Config, title: str, message: str) -> None:
+    """Push a notification to the ntfy Android app (optional)."""
+    log(f"{title}: {message}")
+    if not cfg.ntfy_topic:
+        return
+    req = urllib.request.Request(
+        f"https://ntfy.sh/{cfg.ntfy_topic}", data=message.encode(),
+        headers={"Title": title, "Tags": "tennis"})
+    try:
+        urllib.request.urlopen(req, timeout=10)
+    except Exception as exc:  # a failed notification must not fail the booking
+        log(f"ntfy failed: {exc}")
+
+
+def url_for_date(cfg: Config, day: date) -> str:
+    parts = urllib.parse.urlsplit(cfg.booking_url)
+    query = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+    query[cfg.date_param] = day.strftime(cfg.date_format)
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+
+
+def shot(page: Page, cfg: Config, name: str) -> None:
+    cfg.out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        page.screenshot(path=str(cfg.out_dir / f"{name}.png"), full_page=True)
+    except PlaywrightError as exc:
+        log(f"screenshot {name} failed: {exc}")
+
+
+def sleep_until(moment: datetime) -> None:
+    while True:
+        remaining = (moment - datetime.now(moment.tzinfo)).total_seconds()
+        if remaining <= 0:
+            return
+        # Coarse sleeps first, then fine-grained near the deadline.
+        time_mod.sleep(min(remaining, 30) if remaining > 2 else 0.05)
+
+
+def login(page: Page, cfg: Config) -> None:
+    log("logging in")
+    page.goto(LOGIN_URL, wait_until="domcontentloaded")
+    user = page.locator(
+        "input[type=email], input[name*=user i], input[id*=user i], input[name*=email i]").first
+    user.fill(cfg.username)
+    page.locator("input[type=password]").first.fill(cfg.password)
+    page.get_by_role("button", name=re.compile(r"log ?in|sign ?in", re.I)).first.click()
+    try:
+        page.wait_for_url(lambda url: "login" not in url.lower(), timeout=30_000)
+    except PlaywrightError:
+        shot(page, cfg, "login-failed")
+        raise RuntimeError("Login did not complete - check LT_USERNAME/LT_PASSWORD")
+    log("logged in")
+
+
+def slot_locator(page: Page, cfg: Config):
+    hour_min, _, ampm = cfg.target_time.partition(" ")
+    # Anchor to the start so "7:00 AM - 8:00 AM" doesn't match an 8:00 AM target.
+    pattern = re.compile(rf"^\s*{re.escape(hour_min)}\s*{re.escape(ampm)}", re.I)
+    return page.locator("a, button, [role=button]").filter(has_text=pattern)
+
+
+def grab_slot(page: Page, cfg: Config, url: str) -> bool:
+    """Reload until the target time slot appears, then click it."""
+    deadline = time_mod.monotonic() + cfg.retry_seconds
+    attempt = 0
+    while time_mod.monotonic() < deadline:
+        attempt += 1
+        page.goto(url, wait_until="domcontentloaded")
+        slot = slot_locator(page, cfg)
+        try:
+            slot.first.wait_for(state="visible", timeout=4_000)
+        except PlaywrightError:
+            log(f"attempt {attempt}: {cfg.target_time} not bookable yet")
+            continue
+        log(f"attempt {attempt}: found {cfg.target_time}, clicking")
+        slot.first.click()
+        return True
+    return False
+
+
+def finish_booking(page: Page, cfg: Config, dry_run: bool) -> str:
+    """Walk the confirmation screens.  Returns a human-readable result."""
+    for step in range(6):
+        page.wait_for_load_state("domcontentloaded")
+        time_mod.sleep(0.5)
+        body = page.locator("body").inner_text()
+        if SUCCESS_TEXT.search(body):
+            shot(page, cfg, "success")
+            return "confirmed"
+        if FAILURE_TEXT.search(body):
+            shot(page, cfg, "failure")
+            raise RuntimeError(f"Site reported a problem: {FAILURE_TEXT.search(body).group(0)!r}")
+
+        for court in cfg.preferred_courts:
+            option = page.get_by_text(court, exact=False)
+            if option.count() and option.first.is_visible():
+                log(f"choosing {court}")
+                option.first.click()
+                break
+
+        for box in page.locator("input[type=checkbox]").all():
+            label = box.evaluate("el => (el.labels && el.labels[0]?.innerText) || el.getAttribute('aria-label') || ''")
+            if box.is_visible() and not box.is_checked() and AGREE_LABEL.search(label):
+                box.check()
+
+        button = page.get_by_role("button", name=CONFIRM_BUTTON)
+        if not button.count():
+            shot(page, cfg, f"stuck-step{step}")
+            raise RuntimeError("No confirm/reserve button found - see stuck screenshot")
+        if dry_run:
+            shot(page, cfg, "dry-run-before-confirm")
+            return f"dry run stopped before clicking {button.first.inner_text().strip()!r}"
+        log(f"step {step}: clicking {button.first.inner_text().strip()!r}")
+        button.first.click()
+    shot(page, cfg, "no-confirmation")
+    raise RuntimeError("Clicked through but never saw a confirmation message")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--now", action="store_true", help="don't wait for the window")
+    parser.add_argument("--date", help="override target date YYYY-MM-DD")
+    args = parser.parse_args()
+    cfg = Config.from_env()
+
+    now = now_in(cfg.timezone)
+    window = next_window(now, cfg.target_weekday, cfg.days_ahead,
+                         parse_hhmm(cfg.open_time), cfg.late_grace)
+    target = date.fromisoformat(args.date) if args.date else window.target_date
+
+    if not args.now:
+        decision = decide(now, window, cfg.min_lead, cfg.max_lead, cfg.late_grace)
+        log(f"target {target} {cfg.target_time}; {decision.reason}")
+        if not decision.act:
+            return 0
+    log(f"target {target:%A %Y-%m-%d} {cfg.target_time}")
+
+    url = url_for_date(cfg, target)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(timezone_id=cfg.timezone, viewport={"width": 1280, "height": 900})
+        page = context.new_page()
+        page.set_default_timeout(15_000)
+        try:
+            if not args.now:
+                # Log in ~3 min early so the session is fresh but ready.
+                sleep_until(window.open_at - timedelta(minutes=3))
+            login(page, cfg)
+            page.goto(url, wait_until="domcontentloaded")
+            shot(page, cfg, "booking-page-before-open")
+            if not args.now:
+                log(f"waiting for {window.open_at:%H:%M:%S %Z}")
+                sleep_until(window.open_at)
+            if not grab_slot(page, cfg, url):
+                shot(page, cfg, "slot-never-appeared")
+                raise RuntimeError(f"{cfg.target_time} never became bookable within {cfg.retry_seconds}s")
+            result = finish_booking(page, cfg, args.dry_run)
+        except Exception as exc:
+            shot(page, cfg, "error")
+            notify(cfg, "Tennis booking FAILED", f"{target:%a %b %d} {cfg.target_time}: {exc}")
+            return 1
+        finally:
+            browser.close()
+
+    notify(cfg, "Tennis court booked" if not args.dry_run else "Tennis dry run",
+           f"{target:%a %b %d} {cfg.target_time}: {result}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
