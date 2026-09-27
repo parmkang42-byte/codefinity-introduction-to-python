@@ -132,14 +132,42 @@ def sleep_until(moment: datetime) -> None:
         time_mod.sleep(min(remaining, 30) if remaining > 2 else 0.05)
 
 
+# Life Time's login.html redirects to a Microsoft Azure AD B2C sign-in page
+# on auth.lifetime.life; its username box is #signInName (B2C's standard id).
+USERNAME_FIELDS = ", ".join(
+    f"{sel}:visible" for sel in (
+        "#signInName", "#logonIdentifier", "#username", "#email", "input[type=email]",
+        "input[name*=user i]", "input[id*=user i]", "input[name*=email i]"))
+
+
+def click_submit(page: Page) -> None:
+    submit = page.locator("#next:visible")  # B2C's submit button
+    if not submit.count():
+        submit = page.get_by_role("button", name=re.compile(r"log ?in|sign ?in|next|continue", re.I))
+    submit.first.click()
+
+
 def login(page: Page, cfg: Config) -> None:
     log("logging in")
     page.goto(LOGIN_URL, wait_until="domcontentloaded")
-    user = page.locator(
-        "input[type=email], input[name*=user i], input[id*=user i], input[name*=email i]").first
+    # Wait for the redirect to the real sign-in page to land; typing earlier
+    # fills a page that is about to be replaced (the first failed run).
+    try:
+        page.wait_for_url(re.compile(r"auth\.lifetime\.life"), timeout=20_000)
+    except PlaywrightError:
+        log(f"no redirect to auth.lifetime.life; staying on {urllib.parse.urlsplit(page.url).netloc}")
+    user = page.locator(USERNAME_FIELDS).first
+    user.wait_for(state="visible", timeout=20_000)
     user.fill(cfg.username)
-    page.locator("input[type=password]").first.fill(cfg.password)
-    page.get_by_role("button", name=re.compile(r"log ?in|sign ?in", re.I)).first.click()
+    if not user.input_value():
+        raise RuntimeError("Username box didn't keep the typed value")
+    password = page.locator("input[type=password]:visible").first
+    if not password.count():
+        # Two-step sign-in: submit the username, then the password appears.
+        click_submit(page)
+        password.wait_for(state="visible", timeout=20_000)
+    password.fill(cfg.password)
+    click_submit(page)
     # Success = the password box is gone (we navigated away, or the login
     # form was replaced in place). An error or bot check leaves it showing.
     password = page.locator("input[type=password]")
@@ -177,8 +205,12 @@ def describe_page(page: Page) -> None:
     if match := BLOCK_HINTS.search(body):
         log(f"page says (bot check / 2-step?): ...{body[max(0, match.start() - 80):match.end() + 80]!r}...")
     errors = page.locator("[role=alert], .error, .alert, [class*=error i], [class*=invalid i]")
-    for i in range(min(errors.count(), 5)):
+    for i in range(min(errors.count(), 10)):
         try:
+            # B2C ships hidden boilerplate errors (e.g. "cookies blocked");
+            # only report what is actually shown.
+            if not errors.nth(i).is_visible():
+                continue
             text = errors.nth(i).inner_text(timeout=1_000).strip()
         except PlaywrightError:
             continue
