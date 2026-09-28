@@ -198,7 +198,7 @@ def where(page: Page) -> str:
         title = page.title()
     except PlaywrightError:
         title = "?"
-    title = re.sub(r"\s+(in|at|-)\s+[^|]+", " (club)", title)  # "... in Bellevue | Life Time"
+    title = re.sub(r"\s+(in|at|-)\s+[^|]+", " (club)", scrub(title))  # "... in Bellevue | Life Time"
     return scrub(f"{parts.scheme}://{parts.netloc}{parts.path}") + f"  title={title!r}"
 
 
@@ -206,6 +206,9 @@ def scrub(text: str) -> str:
     """Drop query strings/fragments from URLs in messages: they can carry
     one-time sign-in codes and account ids, and this repo's logs are public."""
     text = re.sub(r"(https?://[^\s\"'?#]+)[?#][^\s\"']*", r"\1?...", text)
+    # Hide account/member ids that can appear in API paths.
+    text = re.sub(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "(id)", text, flags=re.I)
+    text = re.sub(r"\b\d{5,}\b", "(n)", text)
     # Hide which club: /clubs/<state>/<club>.html and /clubs/<state>/<club>/...
     text = re.sub(r"/clubs/[^\s\"'?#/]+/[^\s\"'?#/]+\.html", "/clubs/(club).html", text)
     return re.sub(r"/clubs/[^\s\"'?#/]+/[^\s\"'?#/]+/", "/clubs/(club)/", text)
@@ -275,6 +278,7 @@ def record_api_calls(page: Page) -> None:
 def log_api_calls() -> None:
     interesting = [k for k in API_CALLS if re.search(r"api|book|resource|schedul|reserv|court", k, re.I)]
     log(f"data calls seen ({len(API_CALLS)} total), booking-related: {interesting[:25]}")
+    log(f"all data calls: {list(API_CALLS)[:40]}")
 
 
 def probe_url(page: Page, url: str) -> None:
@@ -297,6 +301,64 @@ def probe_url(page: Page, url: str) -> None:
         log(f"probe: endpoints referenced in page ({len(refs)}): {sorted(refs)[:30]}")
     except Exception as exc:
         log(f"probe failed: {scrub(str(exc))[:200]}")
+
+
+NAV_STORY: list[str] = []
+
+
+def record_navigation_story(page: Page) -> None:
+    """Remember main-frame navigations and page errors, to see what makes the
+    booking page redirect itself away."""
+    start = time_mod.monotonic()
+
+    def stamp() -> str:
+        return f"+{time_mod.monotonic() - start:5.1f}s"
+
+    def on_nav(frame):
+        if frame == page.main_frame:
+            parts = urllib.parse.urlsplit(frame.url)
+            NAV_STORY.append(f"{stamp()} page navigated to {scrub(parts.netloc + parts.path)}")
+
+    def on_console(msg):
+        if msg.type in ("error", "warning") and len(NAV_STORY) < 80:
+            NAV_STORY.append(f"{stamp()} console {msg.type}: {scrub(msg.text)[:160]}")
+
+    def on_error(err):
+        NAV_STORY.append(f"{stamp()} page error: {scrub(str(err))[:160]}")
+
+    page.on("framenavigated", on_nav)
+    page.on("console", on_console)
+    page.on("pageerror", on_error)
+
+
+def log_navigation_story() -> None:
+    # Only the stretch since the last blank page, i.e. the booking-page visit.
+    idx = max((i for i, line in enumerate(NAV_STORY) if line.endswith("navigated to blank")), default=0)
+    for line in NAV_STORY[idx:][:40]:
+        log(line)
+
+
+def probe_scripts(page: Page, url: str) -> None:
+    """Pull the booking page's own (public) scripts and log the API paths they
+    use, so the bot can call the booking service directly if the page itself
+    won't cooperate. No personal data is involved: these are static files."""
+    try:
+        html = page.context.request.get(url, timeout=NAV_TIMEOUT).text()
+        srcs = re.findall(r"""<script[^>]+src=["']([^"']+)["']""", html, re.I)
+        srcs = [s for s in srcs if re.search(r"schedul|booking|resource|reserv|clientlib", s, re.I)]
+        found: dict[str, None] = {}
+        for src in srcs[:8]:
+            js_url = urllib.parse.urljoin(url, src)
+            js = page.context.request.get(js_url, timeout=NAV_TIMEOUT).text()
+            for m in re.finditer(r"""["'`]([^"'`\s<>]{0,100}?(?:resource|booking|reserv|court|web-schedules)[^"'`\s<>]{0,100})["'`]""", js, re.I):
+                path = m.group(1)
+                if "/" in path and not path.endswith((".css", ".png", ".svg", ".html")):
+                    found[scrub(path)] = None
+            log(f"script {scrub(urllib.parse.urlsplit(js_url).path)}: {len(js)} bytes"
+                f"{'; uses an API subscription-key header' if 'ocp-apim-subscription-key' in js.lower() else ''}")
+        log(f"API-ish paths in booking scripts ({len(found)}): {list(found)[:60]}")
+    except Exception as exc:
+        log(f"script probe failed: {scrub(str(exc))[:200]}")
 
 
 def click_submit(page: Page) -> None:
@@ -402,6 +464,10 @@ def grab_slot(page: Page, cfg: Config, url: str) -> bool:
             log(f"attempt {attempt}: {cfg.target_time} not bookable yet")
             if attempt == 1:
                 describe_booking_page(page)
+                log_navigation_story()
+            if "resource-booking" not in page.url and attempt >= 2:
+                raise RuntimeError("The site keeps redirecting away from the booking page "
+                                   "(see 'page navigated'/'console error' lines)")
             continue
         log(f"attempt {attempt}: found {cfg.target_time}, clicking")
         slot.first.click()
@@ -509,6 +575,7 @@ def main() -> int:
         install_blocking(context)
         page = context.new_page()
         record_api_calls(page)
+        record_navigation_story(page)
         page.set_default_timeout(15_000)
         page.set_default_navigation_timeout(NAV_TIMEOUT)
         try:
@@ -517,6 +584,7 @@ def main() -> int:
                 sleep_until(window.open_at - timedelta(minutes=3))
             login(page, cfg)
             probe_url(page, url)
+            probe_scripts(page, url)
             page.goto("about:blank")
             goto(page, url)
             shot(page, cfg, "booking-page-before-open")
