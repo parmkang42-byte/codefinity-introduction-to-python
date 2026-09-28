@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time as time_mod
 import urllib.request
@@ -176,6 +177,29 @@ def cmd_try(args) -> int:
     return 0
 
 
+PROBE_KEYS = (
+    '"uxr-post-request"', '"uxr-put-complete"', '"uxr-put-complete-v4"', "waiverAccepted",
+    "reservationType", "createRegistration", "completeRegistration", "acceptedDocuments",
+    "documentIds", 'mode:"', "resourceId:",
+)
+
+
+def cmd_probe(args) -> int:
+    """Read-only: log how the booking app builds its 'start booking' and
+    'complete' requests (from Life Time's public page script)."""
+    js = ltapi.fetch_app_js(env("LT_BOOKING_URL"))
+    log(f"booking app script: {len(js)} bytes")
+    shown = 0
+    for key in PROBE_KEYS:
+        for n, hit in enumerate(re.finditer(re.escape(key), js)):
+            if n >= 3 or shown >= 40:
+                break
+            shown += 1
+            ctx = " ".join(js[max(0, hit.start() - 400):hit.end() + 600].split())
+            log(f"code [{key}] #{n + 1}: {ctx}")
+    return 0
+
+
 def cmd_add(args) -> int:
     req = plan.Request(plan.parse_day(args.day), plan.parse_time(args.time), args.flex)
     reqs = plan.load(REQUESTS) + [req]
@@ -218,10 +242,11 @@ def main() -> int:
         s.add_argument("--flex", type=int, default=90)
     sub.add_parser("remove").add_argument("--id", required=True)
     sub.add_parser("list")
+    sub.add_parser("probe")
     sub.add_parser("check").add_argument("--lookahead", type=int, default=65)
     args = p.parse_args()
-    return {"add": cmd_add, "try": cmd_try, "remove": cmd_remove,
-            "list": cmd_list, "check": cmd_check}[args.cmd](args)
+    return {"add": cmd_add, "try": cmd_try, "remove": cmd_remove, "list": cmd_list,
+            "probe": cmd_probe, "check": cmd_check}[args.cmd](args)
 
 
 if __name__ == "__main__":
