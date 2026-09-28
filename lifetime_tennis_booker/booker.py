@@ -334,8 +334,21 @@ def record_navigation_story(page: Page) -> None:
 def log_navigation_story() -> None:
     # Only the stretch since the last blank page, i.e. the booking-page visit.
     idx = max((i for i, line in enumerate(NAV_STORY) if line.endswith("navigated to blank")), default=0)
-    for line in NAV_STORY[idx:][:40]:
+    shown, prev, repeats = 0, None, 0
+    for line in NAV_STORY[idx:]:
+        body = re.sub(r"^\+\s*[\d.]+s ", "", line)
+        if body == prev:
+            repeats += 1
+            continue
+        if repeats:
+            log(f"   ... repeated {repeats} more times")
+        prev, repeats = body, 0
         log(line)
+        shown += 1
+        if shown >= 25:
+            break
+    if repeats:
+        log(f"   ... repeated {repeats} more times")
 
 
 def probe_scripts(page: Page, url: str) -> None:
@@ -345,20 +358,55 @@ def probe_scripts(page: Page, url: str) -> None:
     try:
         html = page.context.request.get(url, timeout=NAV_TIMEOUT).text()
         srcs = re.findall(r"""<script[^>]+src=["']([^"']+)["']""", html, re.I)
-        srcs = [s for s in srcs if re.search(r"schedul|booking|resource|reserv|clientlib", s, re.I)]
+        own = [s for s in srcs if re.search(r"schedul|booking|resource|reserv", s, re.I)]
+        rest = [s for s in srcs if s not in own and "clientlib" in s and "vendor" not in s]
+        srcs = own + rest
+        log(f"booking-app scripts: {[scrub(urllib.parse.urlsplit(s).path) for s in own]}")
         found: dict[str, None] = {}
-        for src in srcs[:8]:
+        snippets = 0
+        for src in srcs[:12]:
             js_url = urllib.parse.urljoin(url, src)
             js = page.context.request.get(js_url, timeout=NAV_TIMEOUT).text()
             for m in re.finditer(r"""["'`]([^"'`\s<>]{0,100}?(?:resource|booking|reserv|court|web-schedules)[^"'`\s<>]{0,100})["'`]""", js, re.I):
                 path = m.group(1)
                 if "/" in path and not path.endswith((".css", ".png", ".svg", ".html")):
                     found[scrub(path)] = None
+            # Show the code that sends the browser elsewhere, to learn the rule.
+            for m in re.finditer(r"clubs\.go|location\.(?:href|replace|assign)\s*[=(]", js):
+                if snippets >= 12:
+                    break
+                snippets += 1
+                ctx = " ".join(js[max(0, m.start() - 160):m.end() + 120].split())
+                log(f"redirect code in {scrub(urllib.parse.urlsplit(js_url).path.rsplit('/', 1)[-1])}: {scrub(ctx)}")
             log(f"script {scrub(urllib.parse.urlsplit(js_url).path)}: {len(js)} bytes"
                 f"{'; uses an API subscription-key header' if 'ocp-apim-subscription-key' in js.lower() else ''}")
         log(f"API-ish paths in booking scripts ({len(found)}): {list(found)[:60]}")
     except Exception as exc:
         log(f"script probe failed: {scrub(str(exc))[:200]}")
+
+
+def select_club(page: Page, booking_url: str) -> None:
+    """The booking page bounces away unless the site's remembered club matches
+    the one in the link (a fresh browser gets a geo-guessed club). Visit the
+    club's own page first, which is how a normal visit sets it."""
+    parts = urllib.parse.urlsplit(booking_url)
+    club_path = parts.path.rsplit("/", 1)[0] + ".html"   # /clubs/nv/x/resource-booking.html -> /clubs/nv/x.html
+    club_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, club_path, "", ""))
+    page.goto("about:blank")
+    goto(page, club_url)
+    page.wait_for_timeout(3_000)
+    stable = urllib.parse.urlsplit(page.url).path == club_path
+    names = sorted({c["name"] for c in page.context.cookies() if re.search(r"club|location|home", c["name"], re.I)})
+    log(f"visited club page (stayed there: {stable}); club-ish cookie names: {names}")
+    # If the page offers "make this my club", accept it.
+    btn = page.get_by_role("button", name=re.compile(r"(make|set) (this|as) (my|home) club|select (this )?club", re.I))
+    try:
+        if btn.count() and btn.first.is_visible():
+            btn.first.click()
+            log("clicked 'make this my club'")
+            page.wait_for_timeout(2_000)
+    except PlaywrightError:
+        pass
 
 
 def click_submit(page: Page) -> None:
@@ -585,6 +633,7 @@ def main() -> int:
             login(page, cfg)
             probe_url(page, url)
             probe_scripts(page, url)
+            select_club(page, url)
             page.goto("about:blank")
             goto(page, url)
             shot(page, cfg, "booking-page-before-open")
