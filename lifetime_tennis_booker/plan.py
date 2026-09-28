@@ -155,7 +155,8 @@ def acceptable(slot: Slot, req: Request, play_date: date, tz: ZoneInfo, now: dat
     return (slot.start.date() == play_date
             and abs((slot.start - pref).total_seconds()) <= req.flex * 60
             and slot.duration in DURATIONS
-            and slot.start - timedelta(days=DAYS_AHEAD) <= now)     # already open
+            and slot.start - timedelta(days=DAYS_AHEAD) <= now      # already open
+            and slot.start > now)                                   # not already started
 
 
 def rank(slots: list[Slot], req: Request, play_date: date, tz: ZoneInfo, now: datetime) -> list[Slot]:

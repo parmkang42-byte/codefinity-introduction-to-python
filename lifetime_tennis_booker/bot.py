@@ -277,16 +277,29 @@ def cmd_add(args) -> int:
     now = datetime.now(tz())
     if not req.weekly:
         play = datetime.fromisoformat(req.day).date()
-        # The bot books at the moment a court opens (8 days ahead); that has to be still to come.
-        if play < now.date() or plan.window(req, play, tz())[1] < now:
-            notify("Court request NOT added",
-                   f"{req.describe()}: that time is already open for booking (or past), so the "
-                   "bot can't catch its opening. Book it in the Life Time app instead.")
+        if play < now.date():
+            notify("Court request NOT added", f"{req.describe()}: that date has passed.")
             return 1
+        if plan.window(req, play, tz())[0] <= now:
+            return book_now(req, play)
     reqs = plan.load(REQUESTS) + [req]
     plan.save(REQUESTS, reqs)
     notify("Court request added", req.describe())
     return cmd_list(args)
+
+
+def book_now(req: plan.Request, play) -> int:
+    """A one-off date whose preferred time is already open: book the best free
+    court now (same rules as at an opening, and still trying later slots in the
+    range as they open). Nothing is saved, so the hourly check can't repeat it."""
+    log(f"{req.describe()}: already open for booking - booking now")
+    try:
+        result = run_request(Session(), req, play)
+    except Exception as exc:
+        notify("Tennis booking FAILED", f"{req.describe()}: {exc}")
+        return 1
+    notify("Tennis court", result)
+    return 0
 
 
 def cmd_remove(args) -> int:

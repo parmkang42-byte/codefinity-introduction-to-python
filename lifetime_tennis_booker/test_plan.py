@@ -88,3 +88,11 @@ def test_prune_drops_done_and_past_one_offs():
     kept = prune(reqs, date(2026, 10, 5))
     assert [r.day for r in kept] == ["2026-10-17", "saturday"]
     assert kept[1].booked == ["2026-10-03"]
+
+
+def test_rank_skips_courts_that_already_started():
+    play = date(2026, 10, 3)
+    now = datetime(2026, 10, 3, 8, 15, tzinfo=PT)
+    got = rank([slot(play, "08:00", 120), slot(play, "08:30", 90), slot(play, "09:00", 120, "Court 2")],
+               Request("2026-10-03", "08:00", 90), play, PT, now)
+    assert [(s.start.strftime("%H:%M"), s.duration) for s in got] == [("09:00", 120), ("08:30", 90)]
