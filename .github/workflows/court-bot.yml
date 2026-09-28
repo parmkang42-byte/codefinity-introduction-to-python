@@ -11,8 +11,8 @@ on:
       action:
         description: "What to do"
         type: choice
-        options: [add, list, remove, try, probe]
-        default: add
+        options: [list, add, remove, try, probe]
+        default: list
       day:
         description: "Day: a weekday for every week (Saturday) or a date for once (2026-10-10)"
         required: false
