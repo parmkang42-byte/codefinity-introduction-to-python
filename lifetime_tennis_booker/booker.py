@@ -209,6 +209,7 @@ def scrub(text: str) -> str:
     # Hide account/member ids that can appear in API paths.
     text = re.sub(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "(id)", text, flags=re.I)
     text = re.sub(r"\b\d{5,}\b", "(n)", text)
+    text = re.sub(r"\b[0-9a-f]{24,}\b", "(hex)", text, flags=re.I)  # API keys, tokens
     # Hide which club: /clubs/<state>/<club>.html and /clubs/<state>/<club>/...
     text = re.sub(r"/clubs/[^\s\"'?#/]+/[^\s\"'?#/]+\.html", "/clubs/(club).html", text)
     return re.sub(r"/clubs/[^\s\"'?#/]+/[^\s\"'?#/]+/", "/clubs/(club)/", text)
@@ -237,6 +238,8 @@ def log_session_state(page: Page) -> None:
     except PlaywrightError:
         msal = "?"
     log(f"session check: visible={signals or 'none found'}; token-cache entries in storage={msal}")
+    names = sorted({c["name"] for c in page.context.cookies() if "lifetime" in c["domain"]})
+    log(f"cookie names on lifetime.life (names only): {[scrub(n) for n in names]}")
 
 
 BLOCKED_TYPES = {"image", "media", "font"}
@@ -351,12 +354,23 @@ def log_navigation_story() -> None:
         log(f"   ... repeated {repeats} more times")
 
 
+API_SNIPPET_KEYS = (
+    "resources/booking/search", "edge/api/resources/", "v2/reservations?",
+    "getApimKey(){", "getSSOToken(){", "getJwe(){", "subscription-key\":",
+)
+
+
 def probe_scripts(page: Page, url: str) -> None:
     """Pull the booking page's own (public) scripts and log the API paths they
     use, so the bot can call the booking service directly if the page itself
     won't cooperate. No personal data is involved: these are static files."""
     try:
         html = page.context.request.get(url, timeout=NAV_TIMEOUT).text()
+        params = [k for k, _ in urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query, keep_blank_values=True)]
+        log(f"booking link query parameter names: {params}")
+        for m in list(re.finditer(r"apim|clubId|club-id|data-club|resourceType|sportType", html, re.I))[:8]:
+            ctx = " ".join(html[max(0, m.start() - 120):m.end() + 160].split())
+            log(f"page config: {scrub(ctx)}")
         srcs = re.findall(r"""<script[^>]+src=["']([^"']+)["']""", html, re.I)
         own = [s for s in srcs if re.search(r"schedul|booking|resource|reserv", s, re.I)]
         rest = [s for s in srcs if s not in own and "clientlib" in s and "vendor" not in s]
@@ -371,13 +385,15 @@ def probe_scripts(page: Page, url: str) -> None:
                 path = m.group(1)
                 if "/" in path and not path.endswith((".css", ".png", ".svg", ".html")):
                     found[scrub(path)] = None
-            # Show the code that sends the browser elsewhere, to learn the rule.
-            for m in re.finditer(r"clubs\.go|location\.(?:href|replace|assign)\s*[=(]", js):
-                if snippets >= 12:
-                    break
-                snippets += 1
-                ctx = " ".join(js[max(0, m.start() - 160):m.end() + 120].split())
-                log(f"redirect code in {scrub(urllib.parse.urlsplit(js_url).path.rsplit('/', 1)[-1])}: {scrub(ctx)}")
+            # Show how the booking app builds its API requests (URL, params,
+            # headers) so the bot can make the same requests directly.
+            for key in API_SNIPPET_KEYS:
+                for n, m in enumerate(re.finditer(re.escape(key), js)):
+                    if n >= 2 or snippets >= 30:
+                        break
+                    snippets += 1
+                    ctx = " ".join(js[max(0, m.start() - 350):m.end() + 350].split())
+                    log(f"api code [{key}]: {scrub(ctx)}")
             log(f"script {scrub(urllib.parse.urlsplit(js_url).path)}: {len(js)} bytes"
                 f"{'; uses an API subscription-key header' if 'ocp-apim-subscription-key' in js.lower() else ''}")
         log(f"API-ish paths in booking scripts ({len(found)}): {list(found)[:60]}")
@@ -633,7 +649,6 @@ def main() -> int:
             login(page, cfg)
             probe_url(page, url)
             probe_scripts(page, url)
-            select_club(page, url)
             page.goto("about:blank")
             goto(page, url)
             shot(page, cfg, "booking-page-before-open")
