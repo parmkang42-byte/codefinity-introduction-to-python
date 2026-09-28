@@ -1,4 +1,4 @@
-name: Tennis court bot
+name: Tennis court bot (automatic + advanced)
 
 on:
   schedule:
@@ -11,7 +11,7 @@ on:
       action:
         description: "What to do"
         type: choice
-        options: [list, add, remove, try, probe]
+        options: [list, add, remove, try, probe, booktest]
         default: list
       day:
         description: "Day: a weekday for every week (Saturday) or a date for once (2026-10-10)"
@@ -27,6 +27,14 @@ on:
       id:
         description: "For remove: the request id shown by list (or 'all')"
         required: false
+  # The phone-friendly "Court: ..." forms call this workflow.
+  workflow_call:
+    inputs:
+      action: {type: string, required: true}
+      day: {type: string, required: false, default: ""}
+      time: {type: string, required: false, default: ""}
+      flex: {type: string, required: false, default: "90"}
+      id: {type: string, required: false, default: ""}
 
 permissions:
   contents: write     # to save the request list (requests.json)
@@ -52,6 +60,8 @@ jobs:
       LT_TIMEZONE: ${{ vars.LT_TIMEZONE || 'America/Los_Angeles' }}
       # Until the booking step is confirmed, the bot only reports what it would book.
       LT_BOOK: ${{ vars.LT_BOOK || 'false' }}
+      # Highest *listed* court price to accept (Signature membership covers it).
+      LT_MAX_LISTED_PRICE: ${{ vars.LT_MAX_LISTED_PRICE || '0' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -70,7 +80,7 @@ jobs:
             python bot.py check
           else
             case "$ACTION" in
-              add|try) python bot.py "$ACTION" --day "$IN_DAY" --time "$IN_TIME" --flex "$IN_FLEX" ;;
+              add|try|booktest) python bot.py "$ACTION" --day "$IN_DAY" --time "$IN_TIME" --flex "$IN_FLEX" ;;
               remove)  python bot.py remove --id "$IN_ID" ;;
               probe)   python bot.py probe ;;
               *)       python bot.py list ;;

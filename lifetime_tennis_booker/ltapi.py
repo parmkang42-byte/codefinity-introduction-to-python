@@ -257,11 +257,20 @@ def search_params(booking_url: str, club_id: str) -> dict:
     return {"homeClub": club, "clubId": club, "sport": q.get("sport", "")}
 
 
-def search_slots(cfg: ApiConfig, base: dict, play_date, duration: int, log=None):
-    """All open slots of ``duration`` minutes on ``play_date`` as plan.Slot objects."""
+RAW_SLOTS: list[str] = []   # raw slot fields seen (for diagnosing rejected slots)
+
+
+def search_slots(cfg: ApiConfig, base: dict, play_date, duration: int, log=None,
+                 start_seconds: int | None = None):
+    """Open slots of ``duration`` minutes on ``play_date`` as plan.Slot objects.
+
+    ``start_seconds`` (seconds after midnight) is where the search starts; with
+    -1 ("any") Life Time falls back to the member's saved search time."""
     from datetime import datetime
     from plan import Slot
-    params = {**base, "date": play_date.isoformat(), "startTime": "-1", "duration": str(duration)}
+    params = {**base, "date": play_date.isoformat(),
+              "startTime": str(start_seconds if start_seconds is not None else -1),
+              "duration": str(duration)}
     query = urllib.parse.urlencode(params)
     status, body = _request("GET", cfg.apim_url + "ux/web-schedules/v2/resources/booking/search?" + query,
                             base_headers(cfg))
@@ -270,17 +279,82 @@ def search_slots(cfg: ApiConfig, base: dict, play_date, duration: int, log=None)
     slots = []
     for part in ((body or {}).get("results") or {}).get("dayParts") or []:
         for s in part.get("availableTimes") or []:
+            RAW_SLOTS.append(json.dumps({k: s.get(k) for k in ("time", "start", "duration", "resourceName")}))
             try:
                 slots.append(Slot(datetime.fromisoformat(s["start"]), int(s.get("duration") or duration),
                                   s["resourceId"], s.get("resourceName", "?")))
             except (KeyError, ValueError):
                 continue
     if log:
-        log(f"search {play_date} {duration} min: {len(slots)} open slots")
+        times = sorted({f"{s.start:%H:%M}" for s in slots})
+        log(f"search {play_date} {duration} min: {len(slots)} open slots at {times}")
     return slots
 
 
+REG = "sys/registrations/V3/ux/resource"
+
+
+def _reg_headers(cfg: ApiConfig) -> dict:
+    """Registration calls also carry X-TIMESTAMP (includeTimestampHeader in the app)."""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return {**base_headers(cfg), "X-TIMESTAMP": now}
+
+
+def _notification(body) -> str:
+    if isinstance(body, dict):
+        v = body.get("validation") or {}
+        if isinstance(v, dict) and v.get("notification"):
+            return str(v["notification"])[:200]
+    return error_text(body)
+
+
+def cancel(cfg: ApiConfig, reg_id, log, pending: bool = False) -> bool:
+    status, body = _request("DELETE", f"{cfg.apim_url}{REG}/{reg_id}/cancel", _reg_headers(cfg))
+    # An unconfirmed (pending) registration can't be cancelled (HTTP 406); it
+    # simply expires after a few minutes, so that's fine too.
+    note = " (pending hold - expires on its own)" if pending and status == 406 else (
+        "" if status in (200, 204) else f"; {_notification(body)}")
+    log(f"cancel registration: HTTP {status}{note}")
+    return status in (200, 204) or (pending and status == 406)
+
+
 def reserve(cfg: ApiConfig, slot, log) -> str:
-    """Book ``slot``. Not wired up yet: the confirm request is still being
-    reverse-engineered from the reservation page (see booker.py dry runs)."""
-    raise ApiError("the booking step isn't implemented yet - running in 'would book' mode")
+    """Book ``slot`` the way the court page does: start a registration, check
+    it's free, accept the club's agreement, complete. Returns the registration id.
+    Any problem after the registration starts cancels it, so nothing is left half-booked."""
+    body = {"resourceId": slot.resource_id, "start": slot.start.isoformat(),
+            "service": None, "duration": str(slot.duration)}
+    status, data = _request("POST", cfg.apim_url + REG, _reg_headers(cfg), body)
+    log(f"start registration: HTTP {status}; "
+        + (f"shape: {shape(data)[:700]}" if status == 200 else f"reason: {_notification(data)}"))
+    if status != 200 or not isinstance(data, dict):
+        raise ApiError(f"Life Time refused to start the booking (HTTP {status}): {_notification(data)}")
+    reg_id = data.get("regId") or data.get("id")
+    if not reg_id:
+        raise ApiError(f"no registration id in reply (keys: {sorted(data)})")
+    try:
+        import os
+        cost = float(data.get("cost") or 0)
+        max_price = float(os.environ.get("LT_MAX_LISTED_PRICE") or 0)
+        log(f"listed price ${cost:.2f}, paymentMode={data.get('paymentMode')!r}, status={data.get('regStatus')!r}")
+        # Life Time lists a price even when a membership (e.g. Signature) includes
+        # courts. Only proceed up to the listed price the member has approved.
+        if cost > max_price:
+            raise ApiError(f"listed price ${cost:.2f} is above LT_MAX_LISTED_PRICE (${max_price:.2f}) - not booking")
+        agreement = data.get("agreement") or {}
+        docs = [int(agreement["agreementId"])] if agreement.get("agreementId") else []
+        log(f"agreement to accept: {agreement.get('agreementName') or 'none'}")
+        status, done = _request("PUT", f"{cfg.apim_url}{REG}/{reg_id}/complete", _reg_headers(cfg),
+                                {"acceptedDocuments": docs})
+        log(f"complete registration: HTTP {status}; "
+            + (f"shape: {shape(done)[:500]}" if status == 200 else f"reason: {_notification(done)}"))
+        if status != 200:
+            v = (done or {}).get("validation") if isinstance(done, dict) else None
+            if isinstance(v, dict) and v.get("requireRecaptchaV2"):
+                raise ApiError("Life Time asked for a CAPTCHA - please book this one in the app")
+            raise ApiError(f"Life Time didn't confirm the booking (HTTP {status}): {_notification(done)}")
+        return str(reg_id)
+    except Exception:
+        cancel(cfg, reg_id, log, pending=True)
+        raise

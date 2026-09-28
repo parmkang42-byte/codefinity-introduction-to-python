@@ -80,23 +80,40 @@ class Session:
             ltapi.login(self.api, env("LT_USERNAME"), env("LT_PASSWORD"), log)
             self.logged_in = True
 
-    def open_slots(self, play_date) -> list[plan.Slot]:
+    def open_slots(self, play_date, req: plan.Request) -> list[plan.Slot]:
+        """Open 120/90-minute slots, searched from the start of the request's
+        window and from the preferred time (the API returns a window of times
+        after startTime rather than the whole day)."""
         self.login()
+        pref = req.preferred_time()
+        pref_s = pref.hour * 3600 + pref.minute * 60
+        # Each search returns courts starting at (about) startTime, so ask for
+        # every half hour in the window, preferred time first.
+        offsets = sorted(range(-req.flex, req.flex + 1, 30), key=abs)
+        starts = [pref_s + o * 60 for o in offsets if 0 <= pref_s + o * 60 < 24 * 3600]
         slots: list[plan.Slot] = []
         for dur in plan.DURATIONS:
-            slots += ltapi.search_slots(self.api, self.base, play_date, dur, log)
+            for start in starts:
+                slots += ltapi.search_slots(self.api, self.base, play_date, dur, log, start)
         unique = {(s.resource_id, s.start, s.duration): s for s in slots}
         return list(unique.values())
 
 
+SLOT_DEBUG: list[str] = ltapi.RAW_SLOTS
+
+
+def booking_enabled() -> bool:
+    return os.environ.get("LT_BOOK", "").strip().lower() == "true"
+
+
 def book_best(sess: Session, req: plan.Request, play_date, now: datetime,
-              ranked: list[plan.Slot] | None = None) -> plan.Slot | None:
-    """Book the best open slot for req (or report it in 'would book' mode)."""
+              ranked: list[plan.Slot] | None = None, allow_booking: bool = False) -> plan.Slot | None:
+    """Book the best open slot for req - only if allow_booking; otherwise just report it."""
     if ranked is None:
-        ranked = plan.rank(sess.open_slots(play_date), req, play_date, tz(), now)
+        ranked = plan.rank(sess.open_slots(play_date, req), req, play_date, tz(), now)
     if not ranked:
         return None
-    really = os.environ.get("LT_BOOK", "").lower() == "true"
+    really = allow_booking
     for slot in ranked[:3]:                       # if a court is snapped up mid-attempt, try the next
         label = f"{slot.court}, {slot.start:%a %b %-d %-I:%M %p}, {slot.duration} min"
         if not really:
@@ -121,9 +138,9 @@ def run_request(sess: Session, req: plan.Request, play_date) -> str:
     sleep_until(act)
     while True:
         now = datetime.now(zone)
-        slot = book_best(sess, req, play_date, now)
+        slot = book_best(sess, req, play_date, now, allow_booking=booking_enabled())
         if slot:
-            verb = "Booked" if os.environ.get("LT_BOOK", "").lower() == "true" else "Would book"
+            verb = "Booked" if booking_enabled() else "Would book"
             return f"{verb} {slot.court}, {slot.start:%a %b %-d, %-I:%M %p}, {slot.duration} min"
         if now >= last:
             return f"No court found for {play_date:%a %b %-d} within ±{req.flex} min of {plan.to_12h(req.preferred_time())}"
@@ -167,20 +184,22 @@ def cmd_try(args) -> int:
     play = datetime.fromisoformat(req.day).date()
     sess = Session()
     now = datetime.now(tz())
-    ranked = plan.rank(sess.open_slots(play), req, play, tz(), now)
+    ranked = plan.rank(sess.open_slots(play, req), req, play, tz(), now)
     log(f"{len(ranked)} acceptable slot(s) for {req.describe()}:")
+    if not ranked and SLOT_DEBUG:
+        for raw in SLOT_DEBUG[:8]:
+            log(f"  rejected: {raw}")
     for s in ranked[:10]:
         log(f"  {s.court:10} {s.start:%-I:%M %p}  {s.duration} min")
-    slot = book_best(sess, req, play, now, ranked) if ranked else None
+    slot = book_best(sess, req, play, now, ranked, allow_booking=False) if ranked else None  # test: never books
     notify("Tennis test", f"{play:%a %b %-d} ~{plan.to_12h(req.preferred_time())}: "
            + (f"best is {slot.court} {slot.start:%-I:%M %p} {slot.duration} min" if slot else "nothing suitable"))
     return 0
 
 
-PROBE_KEYS = (
-    '"uxr-post-request"', '"uxr-put-complete"', '"uxr-put-complete-v4"', "waiverAccepted",
-    "reservationType", "createRegistration", "completeRegistration", "acceptedDocuments",
-    "documentIds", 'mode:"', "resourceId:",
+PROBE_KEYS = tuple(k for k in os.environ.get("LT_PROBE_KEYS", "").split("|") if k) or (
+    "includeTimestampHeader&&", ".putComplete(", ".postRequest().then", "waiverContent",
+    "acceptedDocuments", "captcha-sitekey", "regId:",
 )
 
 
@@ -198,6 +217,31 @@ def cmd_probe(args) -> int:
             ctx = " ".join(js[max(0, hit.start() - 400):hit.end() + 600].split())
             log(f"code [{key}] #{n + 1}: {ctx}")
     return 0
+
+
+def cmd_booktest(args) -> int:
+    """End-to-end check: really book the best slot for a date, then cancel it at once."""
+    req = plan.Request(plan.parse_day(args.day), plan.parse_time(args.time), args.flex)
+    if req.weekly:
+        sys.exit("booktest needs a date, e.g. 2026-10-03")
+    play = datetime.fromisoformat(req.day).date()
+    sess = Session()
+    ranked = plan.rank(sess.open_slots(play, req), req, play, tz(), datetime.now(tz()))
+    if not ranked:
+        notify("Tennis book-and-cancel test", "no suitable court to test with")
+        return 1
+    slot = ranked[0]
+    label = f"{slot.court}, {slot.start:%a %b %-d %-I:%M %p}, {slot.duration} min"
+    try:
+        reg = ltapi.reserve(sess.api, slot, log)
+    except ltapi.ApiError as exc:
+        notify("Tennis book-and-cancel test FAILED", f"{label}: {exc}")
+        return 1
+    log(f"BOOKED {label}; cancelling it now")
+    ok = ltapi.cancel(sess.api, reg, log)
+    notify("Tennis book-and-cancel test",
+           f"booked and {'cancelled' if ok else 'COULD NOT CANCEL - please cancel it in the app'}: {label}")
+    return 0 if ok else 1
 
 
 def cmd_add(args) -> int:
@@ -235,7 +279,7 @@ def cmd_list(args) -> int:
 def main() -> int:
     p = argparse.ArgumentParser(description="Life Time court-request bot")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("add", "try"):
+    for name in ("add", "try", "booktest"):
         s = sub.add_parser(name)
         s.add_argument("--day", required=True)
         s.add_argument("--time", required=True)
@@ -246,7 +290,7 @@ def main() -> int:
     sub.add_parser("check").add_argument("--lookahead", type=int, default=65)
     args = p.parse_args()
     return {"add": cmd_add, "try": cmd_try, "remove": cmd_remove, "list": cmd_list,
-            "probe": cmd_probe, "check": cmd_check}[args.cmd](args)
+            "probe": cmd_probe, "check": cmd_check, "booktest": cmd_booktest}[args.cmd](args)
 
 
 if __name__ == "__main__":

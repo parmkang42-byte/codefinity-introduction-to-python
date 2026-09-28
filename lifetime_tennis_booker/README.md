@@ -7,15 +7,18 @@ from your phone.
 
 ## Using it from your phone
 
-In the GitHub app or on github.com, open this repo, then go to **Actions** →
-**Tennis court bot** → **Run workflow**. Pick an **action**:
+In the GitHub app or on github.com, open this repo → **Actions**, pick one of
+these, and tap **Run workflow**:
 
-| action | fill in | what happens |
+| workflow | fill in | what happens |
 |---|---|---|
-| **add** | day, time, flex | Saves a request. The day can be a weekday (`Saturday`), which repeats every week, or a date (`2026-10-10`), which is booked once. The time can be written `8:00 AM`, `7pm` or `18:30`. Flex is how many minutes earlier or later are OK. |
-| **list** | – | Shows your requests with their ids, and when each one will next be tried. |
-| **remove** | id | Deletes a request. Enter `all` to clear the list. |
-| **try** | a date, time, flex | Searches right now and reports what it *would* book. Use this for testing. |
+| **Court: add request** | day, time, flex | Saves a request. The day can be a weekday (`Saturday`), which repeats every week, or a date (`2026-10-10`), which is booked once. The time can be written `8:00 AM`, `7pm` or `18:30`. Flex is how many minutes earlier or later are OK. |
+| **Court: list requests** | – | Shows your requests with their ids, and when each one will next be tried. |
+| **Court: remove request** | id | Deletes a request. Enter `all` to clear the list. |
+| **Court: test (what would it book?)** | a date, time, flex | Searches right now and reports what it *would* book. It never books. |
+
+**Tennis court bot (automatic + advanced)** is the hourly booker. You don't
+need to run it yourself.
 
 The result appears in the run's log, and as a push notification if you set up
 ntfy (below).
@@ -52,6 +55,10 @@ to do take about 15 seconds.
   - `LT_TIMEZONE` (default `America/Los_Angeles`)
   - `LT_BOOK`: leave unset while testing, and the bot only reports what it
     *would* book. Set it to `true` to book for real.
+  - `LT_MAX_LISTED_PRICE`: Life Time lists a price on every court (e.g. $52
+    for 2 hours) even when your membership includes courts. The bot refuses
+    any court listed above this amount. The default is `0`, which means it
+    never books. Set it to `52` if your membership covers courts.
 - **Privacy:** consider making the repo private (Settings → General). The
   request list and run logs show when you play.
 

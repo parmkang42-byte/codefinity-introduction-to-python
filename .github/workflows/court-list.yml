@@ -1,0 +1,13 @@
+name: "Court: list requests"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  list:
+    uses: ./.github/workflows/court-bot.yml
+    with: {action: list}
+    secrets: inherit
