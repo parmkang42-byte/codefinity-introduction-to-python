@@ -277,6 +277,28 @@ def log_api_calls() -> None:
     log(f"data calls seen ({len(API_CALLS)} total), booking-related: {interesting[:25]}")
 
 
+def probe_url(page: Page, url: str) -> None:
+    """Fetch the URL outside the browser tab (same cookies) and log what the
+    server does with it: status, redirect target, and the API endpoints its
+    HTML/JS refers to. Host+path only; this repo's logs are public."""
+    try:
+        first = page.context.request.get(url, max_redirects=0, timeout=NAV_TIMEOUT)
+        loc = first.headers.get("location", "")
+        log(f"probe: {scrub(urllib.parse.urlsplit(url).path)} -> HTTP {first.status}"
+            + (f", redirects to {scrub(urllib.parse.urlsplit(loc)._replace(query='', fragment='').geturl())}" if loc else ""))
+        final = page.context.request.get(url, timeout=NAV_TIMEOUT)
+        body = final.text()
+        log(f"probe: after redirects HTTP {final.status} at {scrub(final.url)}; "
+            f"{len(body)} bytes; mentions booking/reservation: "
+            f"{bool(re.search(r'resource-?booking|reserv', body, re.I))}")
+        refs = set()
+        for m in re.finditer(r"""(https?://[a-z0-9.-]*(?:api|lifetime)[a-z0-9.-]*)?(/[\w./-]*(?:api|schedul|booking|reserv|resource)[\w./-]*)""", body, re.I):
+            refs.add(scrub((m.group(1) or "") + m.group(2)))
+        log(f"probe: endpoints referenced in page ({len(refs)}): {sorted(refs)[:30]}")
+    except Exception as exc:
+        log(f"probe failed: {scrub(str(exc))[:200]}")
+
+
 def click_submit(page: Page) -> None:
     submit = page.locator("#next:visible")  # B2C's submit button
     if not submit.count():
@@ -371,6 +393,7 @@ def grab_slot(page: Page, cfg: Config, url: str) -> bool:
     attempt = 0
     while time_mod.monotonic() < deadline:
         attempt += 1
+        page.goto("about:blank")
         goto(page, url)
         slot = slot_locator(page, cfg)
         try:
@@ -493,6 +516,8 @@ def main() -> int:
                 # Log in ~3 min early so the session is fresh but ready.
                 sleep_until(window.open_at - timedelta(minutes=3))
             login(page, cfg)
+            probe_url(page, url)
+            page.goto("about:blank")
             goto(page, url)
             shot(page, cfg, "booking-page-before-open")
             if not args.now:
@@ -506,6 +531,7 @@ def main() -> int:
             shot(page, cfg, "error")
             try:
                 describe_page(page)
+                log_api_calls()
             except Exception:
                 pass
             notify(cfg, "Tennis booking FAILED", scrub(f"{target:%a %b %d} {cfg.target_time}: {exc}"))
