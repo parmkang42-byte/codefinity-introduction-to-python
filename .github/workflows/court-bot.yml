@@ -11,7 +11,7 @@ on:
       action:
         description: "What to do"
         type: choice
-        options: [list, add, remove, try, probe, booktest]
+        options: [list, add, remove, try, probe, booktest, check]
         default: list
       day:
         description: "Day: a weekday for every week (Saturday) or a date for once (2026-10-10)"
@@ -42,7 +42,9 @@ permissions:
 concurrency:
   # Hourly checks queue behind each other so a request is never booked twice;
   # add/list/remove from the phone run right away.
-  group: ${{ github.event_name == 'schedule' && 'court-bot-check' || format('court-bot-{0}', github.run_id) }}
+  # Every booking check (hourly schedule or the backup trigger's 'check') shares
+  # one queue, and a check skips dates an earlier one already handled.
+  group: ${{ (github.event_name == 'schedule' || inputs.action == 'check') && 'court-bot-check' || format('court-bot-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -83,6 +85,7 @@ jobs:
               add|try|booktest) python bot.py "$ACTION" --day "$IN_DAY" --time "$IN_TIME" --flex "$IN_FLEX" ;;
               remove)  python bot.py remove --id "$IN_ID" ;;
               probe)   python bot.py probe ;;
+              check)   python bot.py check ;;
               *)       python bot.py list ;;
             esac
           fi
