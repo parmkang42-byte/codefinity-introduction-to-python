@@ -248,3 +248,39 @@ def get_resource(cfg: ApiConfig, resource_id: str, log) -> tuple[int, object]:
     log(f"resource details: HTTP {status}; "
         + (f"shape: {shape(body)[:1200]}" if status == 200 else f"reason: {error_text(body)}"))
     return status, body
+
+
+def search_params(booking_url: str, club_id: str) -> dict:
+    """Base search parameters from the member's booking link (sport, club, ...)."""
+    q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(booking_url).query))
+    club = q.get("clubId") or club_id
+    return {"homeClub": club, "clubId": club, "sport": q.get("sport", "")}
+
+
+def search_slots(cfg: ApiConfig, base: dict, play_date, duration: int, log=None):
+    """All open slots of ``duration`` minutes on ``play_date`` as plan.Slot objects."""
+    from datetime import datetime
+    from plan import Slot
+    params = {**base, "date": play_date.isoformat(), "startTime": "-1", "duration": str(duration)}
+    query = urllib.parse.urlencode(params)
+    status, body = _request("GET", cfg.apim_url + "ux/web-schedules/v2/resources/booking/search?" + query,
+                            base_headers(cfg))
+    if status != 200:
+        raise ApiError(f"court search failed (HTTP {status}) {error_text(body)}")
+    slots = []
+    for part in ((body or {}).get("results") or {}).get("dayParts") or []:
+        for s in part.get("availableTimes") or []:
+            try:
+                slots.append(Slot(datetime.fromisoformat(s["start"]), int(s.get("duration") or duration),
+                                  s["resourceId"], s.get("resourceName", "?")))
+            except (KeyError, ValueError):
+                continue
+    if log:
+        log(f"search {play_date} {duration} min: {len(slots)} open slots")
+    return slots
+
+
+def reserve(cfg: ApiConfig, slot, log) -> str:
+    """Book ``slot``. Not wired up yet: the confirm request is still being
+    reverse-engineered from the reservation page (see booker.py dry runs)."""
+    raise ApiError("the booking step isn't implemented yet - running in 'would book' mode")

@@ -1,0 +1,228 @@
+"""Court-request bot: keeps a list of wanted courts and books each one the
+moment it opens (8 days ahead), via Life Time's booking API.
+
+    python bot.py add --day saturday --time "8:00 AM" [--flex 90]
+    python bot.py add --day 2026-10-10 --time 7pm
+    python bot.py remove --id 3f9a1c        (or --id all)
+    python bot.py list
+    python bot.py check                     (hourly: act on requests opening soon)
+    python bot.py try --day 2026-10-03 --time 7pm   (show what it would book right now)
+
+Settings come from environment variables (GitHub secrets/variables):
+LT_USERNAME, LT_PASSWORD, LT_BOOKING_URL (sport + club), LT_TIMEZONE,
+NTFY_TOPIC (optional push notifications), LT_BOOK=true to actually book
+(otherwise it only reports what it would book).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time as time_mod
+import urllib.request
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import ltapi
+import plan
+
+HERE = Path(__file__).resolve().parent
+REQUESTS = HERE / "requests.json"
+
+
+def log(msg: str) -> None:
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def env(name: str, default: str | None = None) -> str:
+    value = os.environ.get(name) or default
+    if not value:
+        sys.exit(f"Missing required setting {name}")
+    return value
+
+
+def notify(title: str, message: str) -> None:
+    log(f"{title}: {message}")
+    topic = os.environ.get("NTFY_TOPIC")
+    if not topic:
+        return
+    try:
+        urllib.request.urlopen(urllib.request.Request(
+            f"https://ntfy.sh/{topic}", data=message.encode(), headers={"Title": title, "Tags": "tennis"}),
+            timeout=10)
+    except Exception as exc:
+        log(f"notification failed: {exc}")
+
+
+def tz() -> ZoneInfo:
+    return ZoneInfo(env("LT_TIMEZONE", "America/Los_Angeles"))
+
+
+def sleep_until(moment: datetime) -> None:
+    while (remaining := (moment - datetime.now(moment.tzinfo)).total_seconds()) > 0:
+        time_mod.sleep(min(remaining, 30) if remaining > 2 else 0.05)
+
+
+class Session:
+    """Logged-in API session (log in lazily, once)."""
+
+    def __init__(self) -> None:
+        self.booking_url = env("LT_BOOKING_URL")
+        self.api = ltapi.load_config(self.booking_url)
+        self.base = ltapi.search_params(self.booking_url, self.api.club_id)
+        self.logged_in = False
+
+    def login(self) -> None:
+        if not self.logged_in:
+            ltapi.login(self.api, env("LT_USERNAME"), env("LT_PASSWORD"), log)
+            self.logged_in = True
+
+    def open_slots(self, play_date) -> list[plan.Slot]:
+        self.login()
+        slots: list[plan.Slot] = []
+        for dur in plan.DURATIONS:
+            slots += ltapi.search_slots(self.api, self.base, play_date, dur, log)
+        unique = {(s.resource_id, s.start, s.duration): s for s in slots}
+        return list(unique.values())
+
+
+def book_best(sess: Session, req: plan.Request, play_date, now: datetime,
+              ranked: list[plan.Slot] | None = None) -> plan.Slot | None:
+    """Book the best open slot for req (or report it in 'would book' mode)."""
+    if ranked is None:
+        ranked = plan.rank(sess.open_slots(play_date), req, play_date, tz(), now)
+    if not ranked:
+        return None
+    really = os.environ.get("LT_BOOK", "").lower() == "true"
+    for slot in ranked[:3]:                       # if a court is snapped up mid-attempt, try the next
+        label = f"{slot.court}, {slot.start:%a %b %-d %-I:%M %p}, {slot.duration} min"
+        if not really:
+            log(f"WOULD BOOK: {label}")
+            return slot
+        try:
+            ltapi.reserve(sess.api, slot, log)
+            log(f"BOOKED: {label}")
+            return slot
+        except ltapi.ApiError as exc:
+            log(f"couldn't book {label}: {exc}")
+    return None
+
+
+def run_request(sess: Session, req: plan.Request, play_date) -> str:
+    """Wait for the request's window, then keep trying until booked or out of window."""
+    zone = tz()
+    act, last = plan.window(req, play_date, zone)
+    log(f"{req.describe()}: play {play_date}, act at {act:%a %-I:%M %p}, give up after {last:%-I:%M %p}")
+    sleep_until(act - timedelta(minutes=2))
+    sess.login()                                   # log in just before it opens
+    sleep_until(act)
+    while True:
+        now = datetime.now(zone)
+        slot = book_best(sess, req, play_date, now)
+        if slot:
+            verb = "Booked" if os.environ.get("LT_BOOK", "").lower() == "true" else "Would book"
+            return f"{verb} {slot.court}, {slot.start:%a %b %-d, %-I:%M %p}, {slot.duration} min"
+        if now >= last:
+            return f"No court found for {play_date:%a %b %-d} within ±{req.flex} min of {plan.to_12h(req.preferred_time())}"
+        # Right at an opening, retry quickly for a minute (slots can appear a few
+        # seconds late); otherwise wait for the next half-hour slot to open.
+        if (now - act).total_seconds() % 1800 < 60:
+            time_mod.sleep(3)
+        else:
+            nxt = now.replace(second=0, microsecond=0) + timedelta(minutes=30 - now.minute % 30)
+            sleep_until(min(nxt, last))
+
+
+def cmd_check(args) -> int:
+    zone = tz()
+    reqs = plan.prune(plan.load(REQUESTS), datetime.now(zone).date())
+    plan.save(REQUESTS, reqs)
+    todo = plan.due(reqs, datetime.now(zone), zone, timedelta(minutes=args.lookahead))
+    if not todo:
+        log(f"nothing opening in the next {args.lookahead} min ({len(reqs)} request(s) on file)")
+        return 0
+    sess = Session()
+    todo.sort(key=lambda rp: plan.window(rp[0], rp[1], zone)[0])
+    failed = False
+    for req, play in todo:
+        try:
+            result = run_request(sess, req, play)
+            notify("Tennis court", result)
+        except Exception as exc:
+            failed = True
+            notify("Tennis booking FAILED", f"{req.describe()}: {exc}")
+        req.booked.append(play.isoformat())         # don't try the same date again
+        plan.save(REQUESTS, plan.prune(reqs, datetime.now(zone).date()))
+    return 1 if failed else 0
+
+
+def cmd_try(args) -> int:
+    """Show (or with LT_BOOK=true, make) the best booking for a date right now, ignoring timing."""
+    req = plan.Request(plan.parse_day(args.day), plan.parse_time(args.time), args.flex)
+    if req.weekly:
+        sys.exit("try needs a date, e.g. 2026-10-03")
+    play = datetime.fromisoformat(req.day).date()
+    sess = Session()
+    now = datetime.now(tz())
+    ranked = plan.rank(sess.open_slots(play), req, play, tz(), now)
+    log(f"{len(ranked)} acceptable slot(s) for {req.describe()}:")
+    for s in ranked[:10]:
+        log(f"  {s.court:10} {s.start:%-I:%M %p}  {s.duration} min")
+    slot = book_best(sess, req, play, now, ranked) if ranked else None
+    notify("Tennis test", f"{play:%a %b %-d} ~{plan.to_12h(req.preferred_time())}: "
+           + (f"best is {slot.court} {slot.start:%-I:%M %p} {slot.duration} min" if slot else "nothing suitable"))
+    return 0
+
+
+def cmd_add(args) -> int:
+    req = plan.Request(plan.parse_day(args.day), plan.parse_time(args.time), args.flex)
+    reqs = plan.load(REQUESTS) + [req]
+    plan.save(REQUESTS, reqs)
+    notify("Court request added", req.describe())
+    return cmd_list(args)
+
+
+def cmd_remove(args) -> int:
+    reqs = plan.load(REQUESTS)
+    keep = [] if args.id == "all" else [r for r in reqs if r.id != args.id]
+    if len(keep) == len(reqs):
+        log(f"no request with id {args.id}")
+        return 1
+    plan.save(REQUESTS, keep)
+    log(f"removed {len(reqs) - len(keep)} request(s)")
+    return cmd_list(args)
+
+
+def cmd_list(args) -> int:
+    reqs = plan.load(REQUESTS)
+    zone = tz()
+    today = datetime.now(zone).date()
+    if not reqs:
+        log("no court requests on file")
+    for r in reqs:
+        play = plan.next_play_date(r, today)
+        nxt = f"next: {play:%a %b %-d}, tries at {plan.window(r, play, zone)[0]:%a %b %-d %-I:%M %p}" if play else "done"
+        log(f"{r.describe()} - {nxt}")
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="Life Time court-request bot")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name in ("add", "try"):
+        s = sub.add_parser(name)
+        s.add_argument("--day", required=True)
+        s.add_argument("--time", required=True)
+        s.add_argument("--flex", type=int, default=90)
+    sub.add_parser("remove").add_argument("--id", required=True)
+    sub.add_parser("list")
+    sub.add_parser("check").add_argument("--lookahead", type=int, default=65)
+    args = p.parse_args()
+    return {"add": cmd_add, "try": cmd_try, "remove": cmd_remove,
+            "list": cmd_list, "check": cmd_check}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
