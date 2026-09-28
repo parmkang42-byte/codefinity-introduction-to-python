@@ -276,7 +276,8 @@ def search_slots(cfg: ApiConfig, base: dict, play_date, duration: int, log=None)
             except (KeyError, ValueError):
                 continue
     if log:
-        log(f"search {play_date} {duration} min: {len(slots)} open slots")
+        times = sorted({f"{s.start:%H:%M}" for s in slots})
+        log(f"search {play_date} {duration} min: {len(slots)} open slots at {times}")
     return slots
 
 
