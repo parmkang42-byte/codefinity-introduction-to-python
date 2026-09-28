@@ -257,6 +257,9 @@ def search_params(booking_url: str, club_id: str) -> dict:
     return {"homeClub": club, "clubId": club, "sport": q.get("sport", "")}
 
 
+RAW_SLOTS: list[str] = []   # raw slot fields seen (for diagnosing rejected slots)
+
+
 def search_slots(cfg: ApiConfig, base: dict, play_date, duration: int, log=None,
                  start_seconds: int | None = None):
     """Open slots of ``duration`` minutes on ``play_date`` as plan.Slot objects.
@@ -276,6 +279,7 @@ def search_slots(cfg: ApiConfig, base: dict, play_date, duration: int, log=None,
     slots = []
     for part in ((body or {}).get("results") or {}).get("dayParts") or []:
         for s in part.get("availableTimes") or []:
+            RAW_SLOTS.append(json.dumps({k: s.get(k) for k in ("time", "start", "duration", "resourceName")}))
             try:
                 slots.append(Slot(datetime.fromisoformat(s["start"]), int(s.get("duration") or duration),
                                   s["resourceId"], s.get("resourceName", "?")))

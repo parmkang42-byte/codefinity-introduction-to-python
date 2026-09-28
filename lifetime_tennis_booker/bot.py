@@ -87,13 +87,19 @@ class Session:
         self.login()
         pref = req.preferred_time()
         pref_s = pref.hour * 3600 + pref.minute * 60
-        starts = sorted({max(0, pref_s - req.flex * 60), pref_s})
+        # Each search returns courts starting at (about) startTime, so ask for
+        # every half hour in the window, preferred time first.
+        offsets = sorted(range(-req.flex, req.flex + 1, 30), key=abs)
+        starts = [pref_s + o * 60 for o in offsets if 0 <= pref_s + o * 60 < 24 * 3600]
         slots: list[plan.Slot] = []
         for dur in plan.DURATIONS:
             for start in starts:
                 slots += ltapi.search_slots(self.api, self.base, play_date, dur, log, start)
         unique = {(s.resource_id, s.start, s.duration): s for s in slots}
         return list(unique.values())
+
+
+SLOT_DEBUG: list[str] = ltapi.RAW_SLOTS
 
 
 def booking_enabled() -> bool:
@@ -180,6 +186,9 @@ def cmd_try(args) -> int:
     now = datetime.now(tz())
     ranked = plan.rank(sess.open_slots(play, req), req, play, tz(), now)
     log(f"{len(ranked)} acceptable slot(s) for {req.describe()}:")
+    if not ranked and SLOT_DEBUG:
+        for raw in SLOT_DEBUG[:8]:
+            log(f"  rejected: {raw}")
     for s in ranked[:10]:
         log(f"  {s.court:10} {s.start:%-I:%M %p}  {s.duration} min")
     slot = book_best(sess, req, play, now, ranked, allow_booking=False) if ranked else None  # test: never books
