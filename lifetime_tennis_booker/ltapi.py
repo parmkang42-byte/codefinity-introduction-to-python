@@ -184,3 +184,39 @@ def summarize_times(body, limit: int = 30) -> list[str]:
             found.append(o)
     walk(body)
     return found
+
+
+def find_slots(body, target_time: str) -> list[dict]:
+    """availableTimes entries (from results.dayParts[*]) whose text matches target_time."""
+    want = target_time.replace(" ", "").lower()
+    out = []
+    parts = ((body or {}).get("results") or {}).get("dayParts") or []
+    for part in parts:
+        for slot in part.get("availableTimes") or []:
+            text = json.dumps(slot).replace(" ", "").lower()
+            if want in text:
+                out.append(slot)
+    return out
+
+
+def endpoint_snippets(js: str, log, width: int = 320) -> None:
+    """Log every endpoint the booking app defines that changes data (post/put/delete)."""
+    seen = 0
+    for m in re.finditer(r'key:"([^"]+-(?:post|put|delete|patch))"', js):
+        ctx = " ".join(js[m.start():m.end() + width].split())
+        log(f"write endpoint: {ctx}")
+        seen += 1
+        if seen >= 25:
+            break
+
+
+def fetch_app_js(booking_url: str) -> str:
+    req = urllib.request.Request(booking_url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        html = resp.read().decode(errors="replace")
+    m = re.search(r"""src=["']([^"']*schedules-components[^"']*\.js[^"']*)["']""", html)
+    if not m:
+        raise ApiError("booking-app script not found in page")
+    js_url = urllib.parse.urljoin(booking_url, m.group(1))
+    with urllib.request.urlopen(urllib.request.Request(js_url, headers={"User-Agent": UA}), timeout=30) as resp:
+        return resp.read().decode(errors="replace")

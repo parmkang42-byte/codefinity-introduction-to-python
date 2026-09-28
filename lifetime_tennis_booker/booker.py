@@ -13,6 +13,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -636,6 +637,22 @@ def api_probe(cfg: Config, url: str, target: date) -> int:
             raise ltapi.ApiError("every search variant failed (see 'search [...]' lines)")
         times = ltapi.summarize_times(body)
         log(f"times in search results ({len(times)}): {times}")
+        # Learn what a slot looks like and how the app reserves one.
+        slots = ltapi.find_slots(body, cfg.target_time)
+        log(f"{len(slots)} slot(s) match {cfg.target_time}")
+        for slot in slots[:2]:
+            log(f"slot detail: {scrub(json.dumps(slot))[:1500]}")
+        try:
+            js = ltapi.fetch_app_js(url)
+            ltapi.endpoint_snippets(js, lambda m: log(scrub(m)))
+            for key in ("availableTimes", "booking-token", "resourceId", "reserveResource", "bookResource"):
+                for n, hit in enumerate(re.finditer(re.escape(key), js)):
+                    if n >= 2:
+                        break
+                    ctx = " ".join(js[max(0, hit.start() - 300):hit.end() + 400].split())
+                    log(f"code [{key}] #{n + 1}: {scrub(ctx)}")
+        except Exception as exc:
+            log(f"script read failed: {scrub(str(exc))[:150]}")
         want = cfg.target_time.replace(" ", "").lower()
         hit = any(want in t.replace(" ", "").lower() for t in times)
         notify(cfg, "Tennis dry run (API)",
