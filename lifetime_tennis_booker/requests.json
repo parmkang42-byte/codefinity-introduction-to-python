@@ -1,1 +1,9 @@
-[]
+[
+  {
+    "day": "saturday",
+    "time": "08:00",
+    "flex": 90,
+    "id": "5b37b0",
+    "booked": []
+  }
+]
