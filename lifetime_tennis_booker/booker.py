@@ -26,6 +26,7 @@ from pathlib import Path
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, sync_playwright
 
+import ltapi
 from schedule import WEEKDAYS, decide, next_window, now_in, parse_hhmm
 
 LOGIN_URL = "https://my.lifetime.life/login.html"
@@ -602,6 +603,32 @@ def finish_booking(page: Page, cfg: Config, dry_run: bool) -> str:
     raise RuntimeError("Clicked through but never saw a confirmation message")
 
 
+def api_probe(cfg: Config, url: str, target: date) -> int:
+    """Dry run over the booking API: no browser, nothing gets booked."""
+    try:
+        api = ltapi.load_config(url)
+        log(f"api config: host={urllib.parse.urlsplit(api.apim_url).netloc}, clubId={api.club_id}, key found")
+        params = {k: v for k, v in urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query)
+                  if k != "hideModal"}
+        log(f"search params: { {k: (v if k != 'clubId' else '(club)') for k, v in params.items()} }")
+        try:
+            ltapi.search_courts(api, params, log)          # without login, for comparison
+        except ltapi.ApiError as exc:
+            log(f"(without login) {exc}")
+        ltapi.login(api, cfg.username, cfg.password, log)
+        body = ltapi.search_courts(api, params, log)
+        times = ltapi.summarize_times(body)
+        log(f"times in search results ({len(times)}): {times}")
+        want = cfg.target_time.replace(" ", "").lower()
+        hit = any(want in t.replace(" ", "").lower() for t in times)
+        notify(cfg, "Tennis dry run (API)",
+               f"{target:%a %b %d}: login ok, search ok, {len(times)} times; {cfg.target_time} {'seen' if hit else 'not seen'}")
+        return 0
+    except Exception as exc:
+        notify(cfg, "Tennis dry run (API) FAILED", scrub(str(exc))[:300])
+        return 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true")
@@ -623,6 +650,10 @@ def main() -> int:
     log(f"target {target:%A %Y-%m-%d} {cfg.target_time}")
 
     url = url_for_date(cfg, target)
+    if args.dry_run:
+        # The website's pages loop in a headless browser, so test the direct
+        # API route instead: log in, search courts, report what came back.
+        return api_probe(cfg, url, target)
     with sync_playwright() as p:
         # channel="chromium" = full Chrome in new headless mode, which looks far
         # more like a normal browser to bot filters than the stripped-down
