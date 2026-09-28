@@ -309,10 +309,14 @@ def _notification(body) -> str:
     return error_text(body)
 
 
-def cancel(cfg: ApiConfig, reg_id, log) -> bool:
+def cancel(cfg: ApiConfig, reg_id, log, pending: bool = False) -> bool:
     status, body = _request("DELETE", f"{cfg.apim_url}{REG}/{reg_id}/cancel", _reg_headers(cfg))
-    log(f"cancel registration: HTTP {status}" + ("" if status in (200, 204) else f"; {_notification(body)}"))
-    return status in (200, 204)
+    # An unconfirmed (pending) registration can't be cancelled (HTTP 406); it
+    # simply expires after a few minutes, so that's fine too.
+    note = " (pending hold - expires on its own)" if pending and status == 406 else (
+        "" if status in (200, 204) else f"; {_notification(body)}")
+    log(f"cancel registration: HTTP {status}{note}")
+    return status in (200, 204) or (pending and status == 406)
 
 
 def reserve(cfg: ApiConfig, slot, log) -> str:
@@ -330,9 +334,14 @@ def reserve(cfg: ApiConfig, slot, log) -> str:
     if not reg_id:
         raise ApiError(f"no registration id in reply (keys: {sorted(data)})")
     try:
+        import os
         cost = float(data.get("cost") or 0)
-        if cost > 0:
-            raise ApiError(f"this court would cost ${cost:.2f} - not booking it (no payments allowed)")
+        max_price = float(os.environ.get("LT_MAX_LISTED_PRICE") or 0)
+        log(f"listed price ${cost:.2f}, paymentMode={data.get('paymentMode')!r}, status={data.get('regStatus')!r}")
+        # Life Time lists a price even when a membership (e.g. Signature) includes
+        # courts. Only proceed up to the listed price the member has approved.
+        if cost > max_price:
+            raise ApiError(f"listed price ${cost:.2f} is above LT_MAX_LISTED_PRICE (${max_price:.2f}) - not booking")
         agreement = data.get("agreement") or {}
         docs = [int(agreement["agreementId"])] if agreement.get("agreementId") else []
         log(f"agreement to accept: {agreement.get('agreementName') or 'none'}")
@@ -347,5 +356,5 @@ def reserve(cfg: ApiConfig, slot, log) -> str:
             raise ApiError(f"Life Time didn't confirm the booking (HTTP {status}): {_notification(done)}")
         return str(reg_id)
     except Exception:
-        cancel(cfg, reg_id, log)
+        cancel(cfg, reg_id, log, pending=True)
         raise

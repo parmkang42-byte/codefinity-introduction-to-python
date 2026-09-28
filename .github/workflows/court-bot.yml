@@ -60,6 +60,8 @@ jobs:
       LT_TIMEZONE: ${{ vars.LT_TIMEZONE || 'America/Los_Angeles' }}
       # Until the booking step is confirmed, the bot only reports what it would book.
       LT_BOOK: ${{ vars.LT_BOOK || 'false' }}
+      # Highest *listed* court price to accept (Signature membership covers it).
+      LT_MAX_LISTED_PRICE: ${{ vars.LT_MAX_LISTED_PRICE || '0' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
