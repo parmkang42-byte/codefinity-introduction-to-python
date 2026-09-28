@@ -612,11 +612,26 @@ def api_probe(cfg: Config, url: str, target: date) -> int:
                   if k != "hideModal"}
         log(f"search params: { {k: (v if k != 'clubId' else '(club)') for k, v in params.items()} }")
         try:
-            ltapi.search_courts(api, params, log)          # without login, for comparison
-        except ltapi.ApiError as exc:
-            log(f"(without login) {exc}")
+            ltapi.script_snippets(url, ("ux-resource-booking-get", "getResourceBooking",
+                                        "resourceBookingSearch"), lambda m: log(scrub(m)))
+        except Exception as exc:
+            log(f"script read failed: {scrub(str(exc))[:150]}")
+        ltapi.try_search(api, params, "no login", log)
         ltapi.login(api, cfg.username, cfg.password, log)
-        body = ltapi.search_courts(api, params, log)
+        # A few harmless variants, to learn which format the service wants.
+        variants = {
+            "as in link": params,
+            "single-space sport": {**params, "sport": re.sub(r"\s+", " ", params.get("sport", ""))},
+            "no time/duration": {k: v for k, v in params.items() if k not in ("startTime", "duration")},
+            "sport only + club + date": {k: params.get(k) for k in ("sport", "clubId", "date")},
+        }
+        body = None
+        for label, p in variants.items():
+            status, resp = ltapi.try_search(api, p, label, log)
+            if status == 200 and body is None:
+                body, params = resp, p
+        if body is None:
+            raise ltapi.ApiError("every search variant failed (see 'search [...]' lines)")
         times = ltapi.summarize_times(body)
         log(f"times in search results ({len(times)}): {times}")
         want = cfg.target_time.replace(" ", "").lower()

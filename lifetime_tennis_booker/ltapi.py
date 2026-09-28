@@ -116,9 +116,46 @@ def search_courts(cfg: ApiConfig, params: dict, log) -> object:
     status, body = _request("GET", url, base_headers(cfg))
     log(f"api search: HTTP {status}; params={sorted(k for k, v in params.items() if v)}; shape: {shape(body)[:900]}")
     if status != 200:
-        detail = body if isinstance(body, str) else (body or {}).get("message") if isinstance(body, dict) else ""
-        raise ApiError(f"court search failed (HTTP {status}) {str(detail)[:150]}")
+        raise ApiError(f"court search failed (HTTP {status}) {error_text(body)}")
     return body
+
+
+def error_text(body) -> str:
+    """Error reason from a JSON error body (RFC 7807 problem details or plain)."""
+    if isinstance(body, dict):
+        parts = [str(body.get(k)) for k in ("title", "detail", "message", "errors") if body.get(k)]
+        return " | ".join(parts)[:300]
+    return str(body)[:300]
+
+
+def try_search(cfg: ApiConfig, params: dict, label: str, log) -> tuple[int, object]:
+    """One search attempt, logged with its label; never raises."""
+    query = urllib.parse.urlencode({k: v for k, v in params.items() if v not in (None, "")})
+    status, body = _request("GET", cfg.apim_url + "ux/web-schedules/v2/resources/booking/search?" + query,
+                            base_headers(cfg))
+    log(f"search [{label}]: HTTP {status}; "
+        + (f"shape: {shape(body)[:600]}" if status == 200 else f"reason: {error_text(body)}"))
+    return status, body
+
+
+def script_snippets(booking_url: str, keys: tuple[str, ...], log, width: int = 450) -> None:
+    """Log the booking app's (public) code around the given strings."""
+    req = urllib.request.Request(booking_url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        html = resp.read().decode(errors="replace")
+    m = re.search(r"""src=["']([^"']*schedules-components[^"']*\.js[^"']*)["']""", html)
+    if not m:
+        log("booking-app script not found in page")
+        return
+    js_url = urllib.parse.urljoin(booking_url, m.group(1))
+    with urllib.request.urlopen(urllib.request.Request(js_url, headers={"User-Agent": UA}), timeout=30) as resp:
+        js = resp.read().decode(errors="replace")
+    for key in keys:
+        for n, hit in enumerate(re.finditer(re.escape(key), js)):
+            if n >= 3:
+                break
+            ctx = " ".join(js[max(0, hit.start() - width):hit.end() + width].split())
+            log(f"code [{key}] #{n + 1}: {ctx}")
 
 
 TIME_RE = re.compile(r"\b\d{1,2}:\d{2}\s*[AP]M\b|\bT\d{2}:\d{2}", re.I)
