@@ -1,0 +1,177 @@
+"""Court requests and the timing rules for booking them (pure logic, tested).
+
+A request is "a court on <day> around <time>, give or take <flex> minutes".
+``day`` is either a weekday name (repeats every week) or a YYYY-MM-DD date.
+
+Life Time opens each court slot ``DAYS_AHEAD`` days before it starts, at the
+same clock time (a Saturday 8:00 AM slot opens the Friday before at 8:00 AM).
+So for a request around time T:
+
+* nothing is booked before T opens - grabbing an earlier slot first could
+  block the preferred one;
+* at T we take the best slot already open (T itself, else the closest earlier
+  time within the flex window);
+* if nothing fits, later times (T+30, T+60, ...) are tried as each one opens.
+
+"Best" means longest duration first (120 before 90 minutes), then closest to T.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+DAYS_AHEAD = 8
+DURATIONS = (120, 90)          # minutes, most preferred first
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+@dataclass
+class Request:
+    day: str                    # "saturday" (weekly) or "2026-10-10" (one-off)
+    time: str                   # "08:00" (24h)
+    flex: int = 90              # minutes either side
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:6])
+    booked: list[str] = field(default_factory=list)   # play dates already booked/attempted
+
+    @property
+    def weekly(self) -> bool:
+        return self.day.lower() in WEEKDAYS
+
+    def preferred_time(self) -> time:
+        h, m = self.time.split(":")
+        return time(int(h), int(m))
+
+    def describe(self) -> str:
+        when = f"every {self.day.capitalize()}" if self.weekly else self.day
+        return f"[{self.id}] {when} around {to_12h(self.preferred_time())} (±{self.flex} min)"
+
+
+@dataclass
+class Slot:
+    start: datetime             # tz-aware
+    duration: int               # minutes
+    resource_id: str
+    court: str
+
+
+# ---------------------------------------------------------------- parsing
+
+def parse_time(text: str) -> str:
+    """'8', '8am', '8:00 AM', '18:30' -> 'HH:MM' (24h)."""
+    t = text.strip().lower().replace(".", "")
+    m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", t)
+    if not m:
+        raise ValueError(f"can't read time {text!r} (try 8:00 AM or 18:30)")
+    hour, minute, ampm = int(m.group(1)), int(m.group(2) or 0), m.group(3)
+    if ampm == "pm" and hour != 12:
+        hour += 12
+    if ampm == "am" and hour == 12:
+        hour = 0
+    if not (0 <= hour < 24 and 0 <= minute < 60):
+        raise ValueError(f"time out of range: {text!r}")
+    return f"{hour:02d}:{minute:02d}"
+
+
+def parse_day(text: str) -> str:
+    """'Saturday'/'sat' -> 'saturday'; '2026-10-10' or '10/10/2026' -> '2026-10-10'."""
+    t = text.strip().lower()
+    for name in WEEKDAYS:
+        if t == name or (len(t) >= 3 and name.startswith(t)):
+            return name
+    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"):
+        try:
+            return datetime.strptime(t, fmt).date().isoformat()
+        except ValueError:
+            pass
+    raise ValueError(f"can't read day {text!r} (try Saturday or 2026-10-10)")
+
+
+def to_12h(t: time) -> str:
+    return datetime.combine(date(2000, 1, 1), t).strftime("%-I:%M %p")
+
+
+# ---------------------------------------------------------------- timing
+
+def next_play_date(req: Request, today: date) -> date | None:
+    """The next play date for this request whose booking hasn't opened too long ago.
+
+    For weekly requests that's the next matching weekday that is at least
+    DAYS_AHEAD days out (i.e. its window opens today or later)."""
+    if not req.weekly:
+        d = date.fromisoformat(req.day)
+        return d if d - timedelta(days=DAYS_AHEAD) >= today - timedelta(days=1) else None
+    target = WEEKDAYS.index(req.day.lower())
+    first = today + timedelta(days=DAYS_AHEAD - 1)      # allow a window that opened yesterday (late-night slots)
+    return first + timedelta(days=(target - first.weekday()) % 7)
+
+
+def opens_at(play_date: date, t: time, tz: ZoneInfo) -> datetime:
+    """When a slot starting at ``t`` on ``play_date`` becomes bookable."""
+    return datetime.combine(play_date - timedelta(days=DAYS_AHEAD), t, tzinfo=tz)
+
+
+def window(req: Request, play_date: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
+    """(first moment to act, last moment worth trying) for this request."""
+    act = opens_at(play_date, req.preferred_time(), tz)
+    last = act + timedelta(minutes=req.flex)
+    return act, last
+
+
+def acceptable(slot: Slot, req: Request, play_date: date, tz: ZoneInfo, now: datetime) -> bool:
+    pref = datetime.combine(play_date, req.preferred_time(), tzinfo=tz)
+    return (slot.start.date() == play_date
+            and abs((slot.start - pref).total_seconds()) <= req.flex * 60
+            and slot.duration in DURATIONS
+            and slot.start - timedelta(days=DAYS_AHEAD) <= now)     # already open
+
+
+def rank(slots: list[Slot], req: Request, play_date: date, tz: ZoneInfo, now: datetime) -> list[Slot]:
+    """Acceptable, already-open slots, best first: longer, then closer to the preferred time."""
+    pref = datetime.combine(play_date, req.preferred_time(), tzinfo=tz)
+    ok = [s for s in slots if acceptable(s, req, play_date, tz, now)]
+    return sorted(ok, key=lambda s: (-s.duration, abs((s.start - pref).total_seconds()), s.court))
+
+
+def due(reqs: list[Request], now: datetime, tz: ZoneInfo, lookahead: timedelta) -> list[tuple[Request, date]]:
+    """Requests whose act moment falls in [now - small grace, now + lookahead)
+    and that haven't been handled for that play date yet."""
+    out = []
+    for req in reqs:
+        play = next_play_date(req, now.date())
+        if play is None or play.isoformat() in req.booked:
+            continue
+        act, last = window(req, play, tz)
+        if now - timedelta(minutes=5) <= act < now + lookahead or act <= now <= last:
+            out.append((req, play))
+    return out
+
+
+# ---------------------------------------------------------------- storage
+
+def load(path: Path) -> list[Request]:
+    if not path.exists():
+        return []
+    return [Request(**r) for r in json.loads(path.read_text() or "[]")]
+
+
+def save(path: Path, reqs: list[Request]) -> None:
+    path.write_text(json.dumps([asdict(r) for r in reqs], indent=2) + "\n")
+
+
+def prune(reqs: list[Request], today: date) -> list[Request]:
+    """Drop one-off requests that are done or in the past; trim weekly history."""
+    keep = []
+    for r in reqs:
+        if not r.weekly:
+            d = date.fromisoformat(r.day)
+            if d < today or r.day in r.booked:
+                continue
+        r.booked = [b for b in r.booked if date.fromisoformat(b) >= today - timedelta(days=14)]
+        keep.append(r)
+    return keep

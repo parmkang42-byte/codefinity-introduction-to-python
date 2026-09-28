@@ -1,0 +1,87 @@
+name: Tennis court bot
+
+on:
+  schedule:
+    # Every hour at :50. Each run books any request whose court opens in the
+    # next ~65 min (it waits for the exact second), then exits. Runs with
+    # nothing to do finish in ~15 s.
+    - cron: "50 * * * *"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "What to do"
+        type: choice
+        options: [add, list, remove, try]
+        default: add
+      day:
+        description: "Day: a weekday for every week (Saturday) or a date for once (2026-10-10)"
+        required: false
+      time:
+        description: "About what time? (8:00 AM, 7pm, 18:30)"
+        required: false
+      flex:
+        description: "Minutes earlier/later that are OK"
+        type: choice
+        options: ["90", "60", "30", "0"]
+        default: "90"
+      id:
+        description: "For remove: the request id shown by list (or 'all')"
+        required: false
+
+permissions:
+  contents: write     # to save the request list (requests.json)
+
+concurrency:
+  # Hourly checks queue behind each other so a request is never booked twice;
+  # add/list/remove from the phone run right away.
+  group: ${{ github.event_name == 'schedule' && 'court-bot-check' || format('court-bot-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        working-directory: lifetime_tennis_booker
+    env:
+      LT_USERNAME: ${{ secrets.LT_USERNAME }}
+      LT_PASSWORD: ${{ secrets.LT_PASSWORD }}
+      LT_BOOKING_URL: ${{ secrets.LT_BOOKING_URL }}
+      NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+      LT_TIMEZONE: ${{ vars.LT_TIMEZONE || 'America/Los_Angeles' }}
+      # Until the booking step is confirmed, the bot only reports what it would book.
+      LT_BOOK: ${{ vars.LT_BOOK || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ inputs.action }}
+          IN_DAY: ${{ inputs.day }}
+          IN_TIME: ${{ inputs.time }}
+          IN_FLEX: ${{ inputs.flex }}
+          IN_ID: ${{ inputs.id }}
+        run: |
+          if [ "$EVENT" = "schedule" ]; then
+            python bot.py check
+          else
+            case "$ACTION" in
+              add|try) python bot.py "$ACTION" --day "$IN_DAY" --time "$IN_TIME" --flex "$IN_FLEX" ;;
+              remove)  python bot.py remove --id "$IN_ID" ;;
+              *)       python bot.py list ;;
+            esac
+          fi
+      - name: Save request list
+        if: always()
+        run: |
+          git diff --quiet -- requests.json && exit 0
+          git config user.name "court-bot"
+          git config user.email "court-bot@users.noreply.github.com"
+          git add requests.json
+          git commit -m "Update court requests"
+          for i in 1 2 3; do git pull --rebase -q && git push -q && exit 0; sleep 5; done
+          exit 1

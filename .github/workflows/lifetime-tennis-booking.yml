@@ -1,11 +1,6 @@
-name: Life Time tennis booking
+name: Life Time tennis booking (diagnostics)
 
 on:
-  schedule:
-    # Window opens Friday 08:00 Pacific = 15:00 UTC (PDT) or 16:00 UTC (PST).
-    # Fire ~70 min before each; the script lets exactly one of them act.
-    # Change these if your club's open time or timezone differs (see README).
-    - cron: "50 13,14 * * 5"
   workflow_dispatch:
     inputs:
       dry_run:
