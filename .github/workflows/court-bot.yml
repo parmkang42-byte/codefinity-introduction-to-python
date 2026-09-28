@@ -14,10 +14,10 @@ on:
         options: [list, add, remove, try, probe, booktest, check]
         default: list
       day:
-        description: "Day: a weekday for every week (Saturday) or a date for once (2026-10-10)"
+        description: "Day: a weekday for every week (Saturday) or a date for once (10/10, Oct 10)"
         required: false
       time:
-        description: "About what time? (8:00 AM, 7pm, 18:30)"
+        description: "About what time? 8, 8:00 AM, 7pm, 18:30 or 1830 (no am/pm = 24-hour clock)"
         required: false
       flex:
         description: "Minutes earlier/later that are OK"

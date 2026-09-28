@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       day:
-        description: "Day: Saturday (repeats weekly) or a date like 2026-10-10 (once)"
+        description: "Day: Saturday (repeats weekly) or a date like 10/10 or Oct 10 (once; books now if already open)"
         required: true
       time:
-        description: "About what time? e.g. 8:00 AM"
+        description: "About what time? 8, 8:00 AM, 7pm, 18:30 or 1830 (no am/pm = 24-hour clock)"
         required: true
       flex:
         description: "Minutes earlier/later that are OK"

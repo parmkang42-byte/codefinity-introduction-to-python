@@ -15,7 +15,9 @@ def slot(play, hhmm, dur, court="Court 1"):
 
 
 @pytest.mark.parametrize("text,want", [("8", "08:00"), ("8am", "08:00"), ("8:30 PM", "20:30"),
-                                       ("12:00 AM", "00:00"), ("12 pm", "12:00"), ("18:30", "18:30")])
+                                       ("12:00 AM", "00:00"), ("12 pm", "12:00"), ("18:30", "18:30"),
+                                       ("18", "18:00"), ("1830", "18:30"), ("0800", "08:00"),
+                                       ("7p", "19:00"), ("8a", "08:00"), ("6:30pm", "18:30")])
 def test_parse_time(text, want):
     assert parse_time(text) == want
 
@@ -25,6 +27,20 @@ def test_parse_day():
     assert parse_day("10/10/2026") == "2026-10-10"
     with pytest.raises(ValueError):
         parse_day("someday")
+
+
+@pytest.mark.parametrize("text,want", [("10/10", "2026-10-10"), ("10-10", "2026-10-10"),
+                                       ("Oct 10", "2026-10-10"), ("october 10", "2026-10-10"),
+                                       ("9/28", "2026-09-28"), ("1/5", "2027-01-05"),
+                                       ("2/29", "2028-02-29"), ("Oct 10, 2026", "2026-10-10")])
+def test_parse_day_without_year(text, want):
+    assert parse_day(text, today=date(2026, 9, 28)) == want
+
+
+@pytest.mark.parametrize("text", ["13/5", "25:00", "13pm", "0 am"])
+def test_parse_rejects_nonsense(text):
+    with pytest.raises(ValueError):
+        parse_day(text, today=date(2026, 9, 28)) if "/" in text else parse_time(text)
 
 
 def test_weekly_next_play_date_is_8_days_out():
@@ -72,3 +88,11 @@ def test_prune_drops_done_and_past_one_offs():
     kept = prune(reqs, date(2026, 10, 5))
     assert [r.day for r in kept] == ["2026-10-17", "saturday"]
     assert kept[1].booked == ["2026-10-03"]
+
+
+def test_rank_skips_courts_that_already_started():
+    play = date(2026, 10, 3)
+    now = datetime(2026, 10, 3, 8, 15, tzinfo=PT)
+    got = rank([slot(play, "08:00", 120), slot(play, "08:30", 90), slot(play, "09:00", 120, "Court 2")],
+               Request("2026-10-03", "08:00", 90), play, PT, now)
+    assert [(s.start.strftime("%H:%M"), s.duration) for s in got] == [("09:00", 120), ("08:30", 90)]

@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       date:
-        description: "A date that's already bookable, e.g. 2026-10-03"
+        description: "A date that's already bookable, e.g. 10/3"
         required: true
       time:
-        description: "About what time? e.g. 8:00 AM"
+        description: "About what time? 8, 8:00 AM, 7pm, 18:30 or 1830 (no am/pm = 24-hour clock)"
         required: true
       flex:
         description: "Minutes earlier/later that are OK"
