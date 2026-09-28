@@ -33,6 +33,15 @@ class ApiConfig:
     login_fields: dict = field(default_factory=dict)
 
 
+class CaptchaHold(RuntimeError):
+    """The court is held (registration started) but Life Time wants a human
+    check to confirm it. The hold is left in place for the member to finish."""
+
+    def __init__(self, reg_id: str) -> None:
+        super().__init__("Life Time asked for a CAPTCHA - court is held for you to confirm in the app")
+        self.reg_id = reg_id
+
+
 class ApiError(RuntimeError):
     pass
 
@@ -322,7 +331,8 @@ def cancel(cfg: ApiConfig, reg_id, log, pending: bool = False) -> bool:
 def reserve(cfg: ApiConfig, slot, log) -> str:
     """Book ``slot`` the way the court page does: start a registration, check
     it's free, accept the club's agreement, complete. Returns the registration id.
-    Any problem after the registration starts cancels it, so nothing is left half-booked."""
+    If Life Time wants a CAPTCHA to complete, raises CaptchaHold and leaves the
+    court held for the member to confirm; any other problem cancels the hold."""
     body = {"resourceId": slot.resource_id, "start": slot.start.isoformat(),
             "service": None, "duration": str(slot.duration)}
     status, data = _request("POST", cfg.apim_url + REG, _reg_headers(cfg), body)
@@ -351,10 +361,15 @@ def reserve(cfg: ApiConfig, slot, log) -> str:
             + (f"shape: {shape(done)[:500]}" if status == 200 else f"reason: {_notification(done)}"))
         if status != 200:
             v = (done or {}).get("validation") if isinstance(done, dict) else None
-            if isinstance(v, dict) and v.get("requireRecaptchaV2"):
-                raise ApiError("Life Time asked for a CAPTCHA - please book this one in the app")
+            if (isinstance(v, dict) and v.get("requireRecaptchaV2")) or "captcha" in _notification(done).lower():
+                raise CaptchaHold(str(reg_id))
             raise ApiError(f"Life Time didn't confirm the booking (HTTP {status}): {_notification(done)}")
         return str(reg_id)
+    except CaptchaHold:
+        # Keep the hold: the bot won the race, the member does the human check.
+        # (The bot never tries to solve or skip the CAPTCHA.)
+        log(f"registration {reg_id} held; waiting for the member to confirm in the app")
+        raise
     except Exception:
         cancel(cfg, reg_id, log, pending=True)
         raise

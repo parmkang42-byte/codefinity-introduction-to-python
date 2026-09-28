@@ -39,6 +39,15 @@ request like "Saturday around 8:00 AM, ±90 min":
    preferred time.
 4. When it's done, it tells you what it booked or that it found nothing.
 
+**If Life Time asks for a CAPTCHA:** the bot never tries to solve or skip it.
+Its first booking step already holds the court for a few minutes, so it keeps
+that hold and sends an **urgent** push notification ("Tennis court HELD -
+confirm now"). Open the Life Time app right away and finish the booking. The
+bot wins the race at 8:00:00, and you do the human check. This needs
+`NTFY_TOPIC` (below). Without it, the notice only appears in the run log.
+If the app doesn't show the held court, the hold expires by itself after a few
+minutes and the court frees up again.
+
 An hourly check (at :50 past each hour) looks for requests whose courts open
 within the next hour, waits for the exact second, and books. Runs with nothing
 to do take about 15 seconds.
@@ -49,8 +58,9 @@ to do take about 15 seconds.
   - `LT_USERNAME`, `LT_PASSWORD`
   - `LT_BOOKING_URL`: your court-booking link (sport and club), e.g.
     `https://my.lifetime.life/clubs/nv/green-valley/resource-booking.html?sport=Tennis%3A++Indoor+Court&clubId=239&...`
-  - `NTFY_TOPIC` (optional): a long random name. Install the **ntfy** app and
-    subscribe to the same name to get push notifications.
+  - `NTFY_TOPIC` (optional, but needed for the CAPTCHA hold above): a long
+    random name. Install the **ntfy** app and subscribe to the same name to get
+    push notifications.
 - **Variables** (same page → *Variables*):
   - `LT_TIMEZONE` (default `America/Los_Angeles`)
   - `LT_BOOK`: leave unset while testing, and the bot only reports what it

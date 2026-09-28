@@ -44,14 +44,17 @@ def env(name: str, default: str | None = None) -> str:
     return value
 
 
-def notify(title: str, message: str) -> None:
+def notify(title: str, message: str, urgent: bool = False) -> None:
     log(f"{title}: {message}")
     topic = os.environ.get("NTFY_TOPIC")
     if not topic:
         return
+    headers = {"Title": title, "Tags": "tennis"}
+    if urgent:                                     # rings through on the phone
+        headers.update({"Priority": "urgent", "Tags": "tennis,rotating_light"})
     try:
         urllib.request.urlopen(urllib.request.Request(
-            f"https://ntfy.sh/{topic}", data=message.encode(), headers={"Title": title, "Tags": "tennis"}),
+            f"https://ntfy.sh/{topic}", data=message.encode(), headers=headers),
             timeout=10)
     except Exception as exc:
         log(f"notification failed: {exc}")
@@ -106,26 +109,40 @@ def booking_enabled() -> bool:
     return os.environ.get("LT_BOOK", "").strip().lower() == "true"
 
 
+def slot_label(slot: plan.Slot) -> str:
+    return f"{slot.court}, {slot.start:%a %b %-d %-I:%M %p}, {slot.duration} min"
+
+
+def notify_hold(slot: plan.Slot) -> None:
+    notify("Tennis court HELD - confirm now",
+           f"{slot_label(slot)} is held for you. Life Time wants a CAPTCHA, so open the "
+           "Life Time app now and finish the booking - the hold only lasts a few minutes.",
+           urgent=True)
+
+
 def book_best(sess: Session, req: plan.Request, play_date, now: datetime,
-              ranked: list[plan.Slot] | None = None, allow_booking: bool = False) -> plan.Slot | None:
-    """Book the best open slot for req - only if allow_booking; otherwise just report it."""
+              ranked: list[plan.Slot] | None = None,
+              allow_booking: bool = False) -> tuple[plan.Slot | None, str]:
+    """Book the best open slot for req - only if allow_booking; otherwise just report it.
+    Returns (slot, outcome) with outcome "booked", "would", "held" or "none"."""
     if ranked is None:
         ranked = plan.rank(sess.open_slots(play_date, req), req, play_date, tz(), now)
-    if not ranked:
-        return None
-    really = allow_booking
     for slot in ranked[:3]:                       # if a court is snapped up mid-attempt, try the next
-        label = f"{slot.court}, {slot.start:%a %b %-d %-I:%M %p}, {slot.duration} min"
-        if not really:
+        label = slot_label(slot)
+        if not allow_booking:
             log(f"WOULD BOOK: {label}")
-            return slot
+            return slot, "would"
         try:
             ltapi.reserve(sess.api, slot, log)
             log(f"BOOKED: {label}")
-            return slot
+            return slot, "booked"
+        except ltapi.CaptchaHold:
+            # The court is ours for a few minutes; hand the human check to the member.
+            notify_hold(slot)
+            return slot, "held"
         except ltapi.ApiError as exc:
             log(f"couldn't book {label}: {exc}")
-    return None
+    return None, "none"
 
 
 def run_request(sess: Session, req: plan.Request, play_date) -> str:
@@ -138,9 +155,10 @@ def run_request(sess: Session, req: plan.Request, play_date) -> str:
     sleep_until(act)
     while True:
         now = datetime.now(zone)
-        slot = book_best(sess, req, play_date, now, allow_booking=booking_enabled())
+        slot, outcome = book_best(sess, req, play_date, now, allow_booking=booking_enabled())
         if slot:
-            verb = "Booked" if booking_enabled() else "Would book"
+            verb = {"booked": "Booked", "would": "Would book",
+                    "held": "Held (waiting for you to confirm in the app)"}[outcome]
             return f"{verb} {slot.court}, {slot.start:%a %b %-d, %-I:%M %p}, {slot.duration} min"
         if now >= last:
             return f"No court found for {play_date:%a %b %-d} within ±{req.flex} min of {plan.to_12h(req.preferred_time())}"
@@ -191,7 +209,7 @@ def cmd_try(args) -> int:
             log(f"  rejected: {raw}")
     for s in ranked[:10]:
         log(f"  {s.court:10} {s.start:%-I:%M %p}  {s.duration} min")
-    slot = book_best(sess, req, play, now, ranked, allow_booking=False) if ranked else None  # test: never books
+    slot, _ = book_best(sess, req, play, now, ranked, allow_booking=False)  # test: never books
     notify("Tennis test", f"{play:%a %b %-d} ~{plan.to_12h(req.preferred_time())}: "
            + (f"best is {slot.court} {slot.start:%-I:%M %p} {slot.duration} min" if slot else "nothing suitable"))
     return 0
@@ -231,9 +249,14 @@ def cmd_booktest(args) -> int:
         notify("Tennis book-and-cancel test", "no suitable court to test with")
         return 1
     slot = ranked[0]
-    label = f"{slot.court}, {slot.start:%a %b %-d %-I:%M %p}, {slot.duration} min"
+    label = slot_label(slot)
     try:
         reg = ltapi.reserve(sess.api, slot, log)
+    except ltapi.CaptchaHold:
+        notify("Tennis book-and-cancel test",
+               f"{label}: held, but Life Time wants a CAPTCHA to confirm. This is only a test - "
+               "don't confirm it; the hold expires on its own in a few minutes.", urgent=True)
+        return 1
     except ltapi.ApiError as exc:
         notify("Tennis book-and-cancel test FAILED", f"{label}: {exc}")
         return 1
