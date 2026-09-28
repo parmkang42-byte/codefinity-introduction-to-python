@@ -177,10 +177,9 @@ def cmd_try(args) -> int:
     return 0
 
 
-PROBE_KEYS = (
-    '"uxr-post-request"', '"uxr-put-complete"', '"uxr-put-complete-v4"', "waiverAccepted",
-    "reservationType", "createRegistration", "completeRegistration", "acceptedDocuments",
-    "documentIds", 'mode:"', "resourceId:",
+PROBE_KEYS = tuple(k for k in os.environ.get("LT_PROBE_KEYS", "").split("|") if k) or (
+    "includeTimestampHeader&&", ".putComplete(", ".postRequest().then", "waiverContent",
+    "acceptedDocuments", "captcha-sitekey", "regId:",
 )
 
 

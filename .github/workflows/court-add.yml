@@ -1,0 +1,25 @@
+name: "Court: add request"
+
+on:
+  workflow_dispatch:
+    inputs:
+      day:
+        description: "Day: Saturday (repeats weekly) or a date like 2026-10-10 (once)"
+        required: true
+      time:
+        description: "About what time? e.g. 8:00 AM"
+        required: true
+      flex:
+        description: "Minutes earlier/later that are OK"
+        type: choice
+        options: ["90", "60", "30", "0"]
+        default: "90"
+
+permissions:
+  contents: write
+
+jobs:
+  add:
+    uses: ./.github/workflows/court-bot.yml
+    with: {action: add, day: "${{ inputs.day }}", time: "${{ inputs.time }}", flex: "${{ inputs.flex }}"}
+    secrets: inherit

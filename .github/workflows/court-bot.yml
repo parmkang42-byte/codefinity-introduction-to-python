@@ -1,4 +1,4 @@
-name: Tennis court bot
+name: Tennis court bot (automatic + advanced)
 
 on:
   schedule:
@@ -27,6 +27,14 @@ on:
       id:
         description: "For remove: the request id shown by list (or 'all')"
         required: false
+  # The phone-friendly "Court: ..." forms call this workflow.
+  workflow_call:
+    inputs:
+      action: {type: string, required: true}
+      day: {type: string, required: false, default: ""}
+      time: {type: string, required: false, default: ""}
+      flex: {type: string, required: false, default: "90"}
+      id: {type: string, required: false, default: ""}
 
 permissions:
   contents: write     # to save the request list (requests.json)
