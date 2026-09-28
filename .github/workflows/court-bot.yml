@@ -11,7 +11,7 @@ on:
       action:
         description: "What to do"
         type: choice
-        options: [list, add, remove, try, probe]
+        options: [list, add, remove, try, probe, booktest]
         default: list
       day:
         description: "Day: a weekday for every week (Saturday) or a date for once (2026-10-10)"
@@ -78,7 +78,7 @@ jobs:
             python bot.py check
           else
             case "$ACTION" in
-              add|try) python bot.py "$ACTION" --day "$IN_DAY" --time "$IN_TIME" --flex "$IN_FLEX" ;;
+              add|try|booktest) python bot.py "$ACTION" --day "$IN_DAY" --time "$IN_TIME" --flex "$IN_FLEX" ;;
               remove)  python bot.py remove --id "$IN_ID" ;;
               probe)   python bot.py probe ;;
               *)       python bot.py list ;;

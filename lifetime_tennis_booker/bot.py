@@ -199,6 +199,31 @@ def cmd_probe(args) -> int:
     return 0
 
 
+def cmd_booktest(args) -> int:
+    """End-to-end check: really book the best slot for a date, then cancel it at once."""
+    req = plan.Request(plan.parse_day(args.day), plan.parse_time(args.time), args.flex)
+    if req.weekly:
+        sys.exit("booktest needs a date, e.g. 2026-10-03")
+    play = datetime.fromisoformat(req.day).date()
+    sess = Session()
+    ranked = plan.rank(sess.open_slots(play), req, play, tz(), datetime.now(tz()))
+    if not ranked:
+        notify("Tennis book-and-cancel test", "no suitable court to test with")
+        return 1
+    slot = ranked[0]
+    label = f"{slot.court}, {slot.start:%a %b %-d %-I:%M %p}, {slot.duration} min"
+    try:
+        reg = ltapi.reserve(sess.api, slot, log)
+    except ltapi.ApiError as exc:
+        notify("Tennis book-and-cancel test FAILED", f"{label}: {exc}")
+        return 1
+    log(f"BOOKED {label}; cancelling it now")
+    ok = ltapi.cancel(sess.api, reg, log)
+    notify("Tennis book-and-cancel test",
+           f"booked and {'cancelled' if ok else 'COULD NOT CANCEL - please cancel it in the app'}: {label}")
+    return 0 if ok else 1
+
+
 def cmd_add(args) -> int:
     req = plan.Request(plan.parse_day(args.day), plan.parse_time(args.time), args.flex)
     reqs = plan.load(REQUESTS) + [req]
@@ -234,7 +259,7 @@ def cmd_list(args) -> int:
 def main() -> int:
     p = argparse.ArgumentParser(description="Life Time court-request bot")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("add", "try"):
+    for name in ("add", "try", "booktest"):
         s = sub.add_parser(name)
         s.add_argument("--day", required=True)
         s.add_argument("--time", required=True)
@@ -245,7 +270,7 @@ def main() -> int:
     sub.add_parser("check").add_argument("--lookahead", type=int, default=65)
     args = p.parse_args()
     return {"add": cmd_add, "try": cmd_try, "remove": cmd_remove, "list": cmd_list,
-            "probe": cmd_probe, "check": cmd_check}[args.cmd](args)
+            "probe": cmd_probe, "check": cmd_check, "booktest": cmd_booktest}[args.cmd](args)
 
 
 if __name__ == "__main__":

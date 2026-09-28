@@ -280,7 +280,61 @@ def search_slots(cfg: ApiConfig, base: dict, play_date, duration: int, log=None)
     return slots
 
 
+REG = "sys/registrations/V3/ux/resource"
+
+
+def _reg_headers(cfg: ApiConfig) -> dict:
+    """Registration calls also carry X-TIMESTAMP (includeTimestampHeader in the app)."""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return {**base_headers(cfg), "X-TIMESTAMP": now}
+
+
+def _notification(body) -> str:
+    if isinstance(body, dict):
+        v = body.get("validation") or {}
+        if isinstance(v, dict) and v.get("notification"):
+            return str(v["notification"])[:200]
+    return error_text(body)
+
+
+def cancel(cfg: ApiConfig, reg_id, log) -> bool:
+    status, body = _request("DELETE", f"{cfg.apim_url}{REG}/{reg_id}/cancel", _reg_headers(cfg))
+    log(f"cancel registration: HTTP {status}" + ("" if status in (200, 204) else f"; {_notification(body)}"))
+    return status in (200, 204)
+
+
 def reserve(cfg: ApiConfig, slot, log) -> str:
-    """Book ``slot``. Not wired up yet: the confirm request is still being
-    reverse-engineered from the reservation page (see booker.py dry runs)."""
-    raise ApiError("the booking step isn't implemented yet - running in 'would book' mode")
+    """Book ``slot`` the way the court page does: start a registration, check
+    it's free, accept the club's agreement, complete. Returns the registration id.
+    Any problem after the registration starts cancels it, so nothing is left half-booked."""
+    body = {"resourceId": slot.resource_id, "start": slot.start.isoformat(),
+            "service": None, "duration": str(slot.duration)}
+    status, data = _request("POST", cfg.apim_url + REG, _reg_headers(cfg), body)
+    log(f"start registration: HTTP {status}; "
+        + (f"shape: {shape(data)[:700]}" if status == 200 else f"reason: {_notification(data)}"))
+    if status != 200 or not isinstance(data, dict):
+        raise ApiError(f"Life Time refused to start the booking (HTTP {status}): {_notification(data)}")
+    reg_id = data.get("regId") or data.get("id")
+    if not reg_id:
+        raise ApiError(f"no registration id in reply (keys: {sorted(data)})")
+    try:
+        cost = float(data.get("cost") or 0)
+        if cost > 0:
+            raise ApiError(f"this court would cost ${cost:.2f} - not booking it (no payments allowed)")
+        agreement = data.get("agreement") or {}
+        docs = [int(agreement["agreementId"])] if agreement.get("agreementId") else []
+        log(f"agreement to accept: {agreement.get('agreementName') or 'none'}")
+        status, done = _request("PUT", f"{cfg.apim_url}{REG}/{reg_id}/complete", _reg_headers(cfg),
+                                {"acceptedDocuments": docs})
+        log(f"complete registration: HTTP {status}; "
+            + (f"shape: {shape(done)[:500]}" if status == 200 else f"reason: {_notification(done)}"))
+        if status != 200:
+            v = (done or {}).get("validation") if isinstance(done, dict) else None
+            if isinstance(v, dict) and v.get("requireRecaptchaV2"):
+                raise ApiError("Life Time asked for a CAPTCHA - please book this one in the app")
+            raise ApiError(f"Life Time didn't confirm the booking (HTTP {status}): {_notification(done)}")
+        return str(reg_id)
+    except Exception:
+        cancel(cfg, reg_id, log)
+        raise
