@@ -611,25 +611,27 @@ def api_probe(cfg: Config, url: str, target: date) -> int:
         params = {k: v for k, v in urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query)
                   if k != "hideModal"}
         log(f"search params: { {k: (v if k != 'clubId' else '(club)') for k, v in params.items()} }")
-        try:
-            ltapi.script_snippets(url, ("ux-resource-booking-get", "getResourceBooking",
-                                        "resourceBookingSearch"), lambda m: log(scrub(m)))
-        except Exception as exc:
-            log(f"script read failed: {scrub(str(exc))[:150]}")
-        ltapi.try_search(api, params, "no login", log)
         ltapi.login(api, cfg.username, cfg.password, log)
-        # A few harmless variants, to learn which format the service wants.
-        variants = {
-            "as in link": params,
-            "single-space sport": {**params, "sport": re.sub(r"\s+", " ", params.get("sport", ""))},
-            "no time/duration": {k: v for k, v in params.items() if k not in ("startTime", "duration")},
-            "sport only + club + date": {k: params.get(k) for k in ("sport", "clubId", "date")},
-        }
+        # The booking page always sends homeClub (the member's club) too.
+        params = {"homeClub": params.get("clubId"), **params}
+        tok = str(api.login_fields.get("token", ""))
+        sso = str(api.login_fields.get("ssoId", ""))
+        # Harmless look-ups to learn which way of sending the token it wants.
+        variants = [
+            ("homeClub, JWE+SSOID", params, {"X-LTF-JWE": tok, "X-LTF-SSOID": sso}),
+            ("homeClub, PROFILE+SSOID", params, {"X-LTF-PROFILE": tok, "X-LTF-SSOID": sso}),
+            ("homeClub, JWE+PROFILE+SSOID", params, {"X-LTF-JWE": tok, "X-LTF-PROFILE": tok, "X-LTF-SSOID": sso}),
+            ("homeClub, no auth", params, {}),
+            ("homeClub, JWE+SSOID, no time/duration",
+             {k: v for k, v in params.items() if k not in ("startTime", "duration")},
+             {"X-LTF-JWE": tok, "X-LTF-SSOID": sso}),
+        ]
         body = None
-        for label, p in variants.items():
-            status, resp = ltapi.try_search(api, p, label, log)
+        for label, p, hdrs in variants:
+            status, resp = ltapi.try_search(api, p, label, log, headers=hdrs)
             if status == 200 and body is None:
                 body, params = resp, p
+                api.headers = hdrs
         if body is None:
             raise ltapi.ApiError("every search variant failed (see 'search [...]' lines)")
         times = ltapi.summarize_times(body)

@@ -30,6 +30,7 @@ class ApiConfig:
     apim_key: str          # public subscription key embedded in the page
     club_id: str           # e.g. "239"
     headers: dict = field(default_factory=dict)  # auth headers after login
+    login_fields: dict = field(default_factory=dict)
 
 
 class ApiError(RuntimeError):
@@ -100,6 +101,7 @@ def login(cfg: ApiConfig, username: str, password: str, log) -> None:
     if status != 200 or not isinstance(body, dict):
         msg = body.get("message") if isinstance(body, dict) else None
         raise ApiError(f"API login failed (HTTP {status}{': ' + str(msg)[:120] if msg else ''})")
+    cfg.login_fields = {k: v for k, v in body.items() if isinstance(v, (str, int))}
     token = body.get("token") or body.get("jwe") or body.get("accessToken")
     sso = body.get("ssoId") or body.get("ssoid")
     if token:
@@ -128,13 +130,17 @@ def error_text(body) -> str:
     return str(body)[:300]
 
 
-def try_search(cfg: ApiConfig, params: dict, label: str, log) -> tuple[int, object]:
-    """One search attempt, logged with its label; never raises."""
+def try_search(cfg: ApiConfig, params: dict, label: str, log,
+               headers: dict | None = None) -> tuple[int, object]:
+    """One search attempt, logged with its label; never raises.
+    ``headers`` replaces the auth headers for this attempt when given."""
     query = urllib.parse.urlencode({k: v for k, v in params.items() if v not in (None, "")})
+    hdrs = ({"ocp-apim-subscription-key": cfg.apim_key, "Pragma": "no-cache", **headers}
+            if headers is not None else base_headers(cfg))
     status, body = _request("GET", cfg.apim_url + "ux/web-schedules/v2/resources/booking/search?" + query,
-                            base_headers(cfg))
+                            hdrs)
     log(f"search [{label}]: HTTP {status}; "
-        + (f"shape: {shape(body)[:600]}" if status == 200 else f"reason: {error_text(body)}"))
+        + (f"shape: {shape(body)[:1500]}" if status == 200 else f"reason: {error_text(body)}"))
     return status, body
 
 
