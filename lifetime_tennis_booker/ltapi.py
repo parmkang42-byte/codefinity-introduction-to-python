@@ -257,11 +257,17 @@ def search_params(booking_url: str, club_id: str) -> dict:
     return {"homeClub": club, "clubId": club, "sport": q.get("sport", "")}
 
 
-def search_slots(cfg: ApiConfig, base: dict, play_date, duration: int, log=None):
-    """All open slots of ``duration`` minutes on ``play_date`` as plan.Slot objects."""
+def search_slots(cfg: ApiConfig, base: dict, play_date, duration: int, log=None,
+                 start_seconds: int | None = None):
+    """Open slots of ``duration`` minutes on ``play_date`` as plan.Slot objects.
+
+    ``start_seconds`` (seconds after midnight) is where the search starts; with
+    -1 ("any") Life Time falls back to the member's saved search time."""
     from datetime import datetime
     from plan import Slot
-    params = {**base, "date": play_date.isoformat(), "startTime": "-1", "duration": str(duration)}
+    params = {**base, "date": play_date.isoformat(),
+              "startTime": str(start_seconds if start_seconds is not None else -1),
+              "duration": str(duration)}
     query = urllib.parse.urlencode(params)
     status, body = _request("GET", cfg.apim_url + "ux/web-schedules/v2/resources/booking/search?" + query,
                             base_headers(cfg))

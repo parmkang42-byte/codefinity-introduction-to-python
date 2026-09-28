@@ -80,23 +80,34 @@ class Session:
             ltapi.login(self.api, env("LT_USERNAME"), env("LT_PASSWORD"), log)
             self.logged_in = True
 
-    def open_slots(self, play_date) -> list[plan.Slot]:
+    def open_slots(self, play_date, req: plan.Request) -> list[plan.Slot]:
+        """Open 120/90-minute slots, searched from the start of the request's
+        window and from the preferred time (the API returns a window of times
+        after startTime rather than the whole day)."""
         self.login()
+        pref = req.preferred_time()
+        pref_s = pref.hour * 3600 + pref.minute * 60
+        starts = sorted({max(0, pref_s - req.flex * 60), pref_s})
         slots: list[plan.Slot] = []
         for dur in plan.DURATIONS:
-            slots += ltapi.search_slots(self.api, self.base, play_date, dur, log)
+            for start in starts:
+                slots += ltapi.search_slots(self.api, self.base, play_date, dur, log, start)
         unique = {(s.resource_id, s.start, s.duration): s for s in slots}
         return list(unique.values())
 
 
+def booking_enabled() -> bool:
+    return os.environ.get("LT_BOOK", "").strip().lower() == "true"
+
+
 def book_best(sess: Session, req: plan.Request, play_date, now: datetime,
-              ranked: list[plan.Slot] | None = None) -> plan.Slot | None:
-    """Book the best open slot for req (or report it in 'would book' mode)."""
+              ranked: list[plan.Slot] | None = None, allow_booking: bool = False) -> plan.Slot | None:
+    """Book the best open slot for req - only if allow_booking; otherwise just report it."""
     if ranked is None:
-        ranked = plan.rank(sess.open_slots(play_date), req, play_date, tz(), now)
+        ranked = plan.rank(sess.open_slots(play_date, req), req, play_date, tz(), now)
     if not ranked:
         return None
-    really = os.environ.get("LT_BOOK", "").lower() == "true"
+    really = allow_booking
     for slot in ranked[:3]:                       # if a court is snapped up mid-attempt, try the next
         label = f"{slot.court}, {slot.start:%a %b %-d %-I:%M %p}, {slot.duration} min"
         if not really:
@@ -121,9 +132,9 @@ def run_request(sess: Session, req: plan.Request, play_date) -> str:
     sleep_until(act)
     while True:
         now = datetime.now(zone)
-        slot = book_best(sess, req, play_date, now)
+        slot = book_best(sess, req, play_date, now, allow_booking=booking_enabled())
         if slot:
-            verb = "Booked" if os.environ.get("LT_BOOK", "").lower() == "true" else "Would book"
+            verb = "Booked" if booking_enabled() else "Would book"
             return f"{verb} {slot.court}, {slot.start:%a %b %-d, %-I:%M %p}, {slot.duration} min"
         if now >= last:
             return f"No court found for {play_date:%a %b %-d} within ±{req.flex} min of {plan.to_12h(req.preferred_time())}"
@@ -167,11 +178,11 @@ def cmd_try(args) -> int:
     play = datetime.fromisoformat(req.day).date()
     sess = Session()
     now = datetime.now(tz())
-    ranked = plan.rank(sess.open_slots(play), req, play, tz(), now)
+    ranked = plan.rank(sess.open_slots(play, req), req, play, tz(), now)
     log(f"{len(ranked)} acceptable slot(s) for {req.describe()}:")
     for s in ranked[:10]:
         log(f"  {s.court:10} {s.start:%-I:%M %p}  {s.duration} min")
-    slot = book_best(sess, req, play, now, ranked) if ranked else None
+    slot = book_best(sess, req, play, now, ranked, allow_booking=False) if ranked else None  # test: never books
     notify("Tennis test", f"{play:%a %b %-d} ~{plan.to_12h(req.preferred_time())}: "
            + (f"best is {slot.court} {slot.start:%-I:%M %p} {slot.duration} min" if slot else "nothing suitable"))
     return 0
@@ -206,7 +217,7 @@ def cmd_booktest(args) -> int:
         sys.exit("booktest needs a date, e.g. 2026-10-03")
     play = datetime.fromisoformat(req.day).date()
     sess = Session()
-    ranked = plan.rank(sess.open_slots(play), req, play, tz(), datetime.now(tz()))
+    ranked = plan.rank(sess.open_slots(play, req), req, play, tz(), datetime.now(tz()))
     if not ranked:
         notify("Tennis book-and-cancel test", "no suitable court to test with")
         return 1
