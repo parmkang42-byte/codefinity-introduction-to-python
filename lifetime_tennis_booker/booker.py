@@ -642,17 +642,33 @@ def api_probe(cfg: Config, url: str, target: date) -> int:
         log(f"{len(slots)} slot(s) match {cfg.target_time}")
         for slot in slots[:2]:
             log(f"slot detail: {scrub(json.dumps(slot))[:1500]}")
-        try:
-            js = ltapi.fetch_app_js(url)
-            ltapi.endpoint_snippets(js, lambda m: log(scrub(m)))
-            for key in ("availableTimes", "booking-token", "resourceId", "reserveResource", "bookResource"):
-                for n, hit in enumerate(re.finditer(re.escape(key), js)):
-                    if n >= 2:
-                        break
-                    ctx = " ".join(js[max(0, hit.start() - 300):hit.end() + 400].split())
-                    log(f"code [{key}] #{n + 1}: {scrub(ctx)}")
-        except Exception as exc:
-            log(f"script read failed: {scrub(str(exc))[:150]}")
+        if slots:
+            slot = slots[0]
+            # What the booking page links to when you tap this slot:
+            res_url = urllib.parse.urljoin(url, "/account/reservations.html") + "?" + urllib.parse.urlencode(
+                {"resourceId": slot.get("resourceId"), "start": slot.get("start"), "duration": slot.get("duration")})
+            status, detail = ltapi.get_resource(api, slot.get("resourceId", ""), log)
+            if status == 200:
+                log(f"resource details (values): {scrub(json.dumps(detail))[:1500]}")
+            try:
+                for js_url, js in ltapi.page_scripts(res_url, lambda m: log(scrub(m))):
+                    name = urllib.parse.urlsplit(js_url).path.rsplit("/", 1)[-1]
+                    hits = 0
+                    for m in re.finditer(r'key:"([^"]+-(?:post|put|delete|patch)[^"]*)"', js):
+                        log(f"[{name}] write endpoint: {scrub(' '.join(js[m.start():m.end() + 260].split()))}")
+                        hits += 1
+                    for key in ("resourceId", "edge/api/resources", "/registration", "reserveResource",
+                                "createReservation", "agreement", "waiver"):
+                        for n, hit in enumerate(re.finditer(re.escape(key), js)):
+                            if n >= 2:
+                                break
+                            hits += 1
+                            ctx = " ".join(js[max(0, hit.start() - 300):hit.end() + 400].split())
+                            log(f"[{name}] code [{key}] #{n + 1}: {scrub(ctx)}")
+                    if not hits:
+                        log(f"[{name}] ({len(js)} bytes) nothing booking-related")
+            except Exception as exc:
+                log(f"reservation page read failed: {scrub(str(exc))[:150]}")
         want = cfg.target_time.replace(" ", "").lower()
         hit = any(want in t.replace(" ", "").lower() for t in times)
         notify(cfg, "Tennis dry run (API)",

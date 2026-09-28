@@ -220,3 +220,31 @@ def fetch_app_js(booking_url: str) -> str:
     js_url = urllib.parse.urljoin(booking_url, m.group(1))
     with urllib.request.urlopen(urllib.request.Request(js_url, headers={"User-Agent": UA}), timeout=30) as resp:
         return resp.read().decode(errors="replace")
+
+
+def page_scripts(page_url: str, log) -> list[tuple[str, str]]:
+    """Download a page's own (non-vendor) scripts; returns [(url, source)]."""
+    req = urllib.request.Request(page_url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        html = resp.read().decode(errors="replace")
+    srcs = re.findall(r"""<script[^>]+src=["']([^"']+)["']""", html, re.I)
+    own = [x for x in srcs if not re.search(r"vendor|jquery|granite|foundation|analytics|gtm|onetrust|otSDK|launch-", x, re.I)]
+    log(f"reservation page: {len(html)} bytes, {len(srcs)} scripts, app scripts: "
+        f"{[urllib.parse.urlsplit(x).path.rsplit('/', 1)[-1] for x in own][:15]}")
+    out = []
+    for src in own[:12]:
+        url = urllib.parse.urljoin(page_url, src)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=30) as r:
+                out.append((url, r.read().decode(errors="replace")))
+        except Exception as exc:
+            log(f"couldn't fetch {urllib.parse.urlsplit(url).path}: {exc}")
+    return out
+
+
+def get_resource(cfg: ApiConfig, resource_id: str, log) -> tuple[int, object]:
+    url = cfg.apim_url + "edge/api/resources/" + urllib.parse.quote(resource_id, safe="")
+    status, body = _request("GET", url, base_headers(cfg))
+    log(f"resource details: HTTP {status}; "
+        + (f"shape: {shape(body)[:1200]}" if status == 200 else f"reason: {error_text(body)}"))
+    return status, body
