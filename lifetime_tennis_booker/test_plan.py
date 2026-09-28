@@ -96,3 +96,13 @@ def test_rank_skips_courts_that_already_started():
     got = rank([slot(play, "08:00", 120), slot(play, "08:30", 90), slot(play, "09:00", 120, "Court 2")],
                Request("2026-10-03", "08:00", 90), play, PT, now)
     assert [(s.start.strftime("%H:%M"), s.duration) for s in got] == [("09:00", 120), ("08:30", 90)]
+
+
+def test_reject_reason_explains_short_gaps():
+    from plan import reject_reason
+    play = date(2026, 9, 30)
+    req = Request("2026-09-30", "18:00", 90)
+    now = datetime(2026, 9, 28, 17, 0, tzinfo=PT)
+    assert reject_reason(slot(play, "18:00", 60), req, play, PT, now) == "only 60 min free"
+    assert reject_reason(slot(play, "21:00", 120), req, play, PT, now) == "outside ±90 min"
+    assert reject_reason(slot(play, "18:30", 90), req, play, PT, now) is None

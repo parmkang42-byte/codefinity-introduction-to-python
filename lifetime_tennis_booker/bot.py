@@ -83,6 +83,8 @@ class Session:
             ltapi.login(self.api, env("LT_USERNAME"), env("LT_PASSWORD"), log)
             self.logged_in = True
 
+    last_seen: list[plan.Slot] = []
+
     def open_slots(self, play_date, req: plan.Request) -> list[plan.Slot]:
         """Open 120/90-minute slots, searched from the start of the request's
         window and from the preferred time (the API returns a window of times
@@ -99,7 +101,17 @@ class Session:
             for start in starts:
                 slots += ltapi.search_slots(self.api, self.base, play_date, dur, log, start)
         unique = {(s.resource_id, s.start, s.duration): s for s in slots}
-        return list(unique.values())
+        self.last_seen = list(unique.values())
+        return self.last_seen
+
+    def why_none(self, req: plan.Request, play_date, now: datetime) -> str:
+        """Short account of the nearby free courts that were turned down."""
+        seen: dict[tuple, str] = {}
+        for s in sorted(self.last_seen, key=lambda s: (s.start, -s.duration)):
+            why = plan.reject_reason(s, req, play_date, tz(), now)
+            if why and not why.startswith("outside"):
+                seen.setdefault((s.court, s.start), f"{s.court} {s.start:%-I:%M %p} ({why})")
+        return ("; free nearby but not usable: " + ", ".join(list(seen.values())[:6])) if seen else ""
 
 
 SLOT_DEBUG: list[str] = ltapi.RAW_SLOTS
@@ -161,7 +173,8 @@ def run_request(sess: Session, req: plan.Request, play_date) -> str:
                     "held": "Held (waiting for you to confirm in the app)"}[outcome]
             return f"{verb} {slot.court}, {slot.start:%a %b %-d, %-I:%M %p}, {slot.duration} min"
         if now >= last:
-            return f"No court found for {play_date:%a %b %-d} within ±{req.flex} min of {plan.to_12h(req.preferred_time())}"
+            return (f"No court found for {play_date:%a %b %-d} within ±{req.flex} min of "
+                    f"{plan.to_12h(req.preferred_time())}" + sess.why_none(req, play_date, now))
         # Right at an opening, retry quickly for a minute (slots can appear a few
         # seconds late); otherwise wait for the next half-hour slot to open.
         if (now - act).total_seconds() % 1800 < 60:
@@ -204,9 +217,8 @@ def cmd_try(args) -> int:
     now = datetime.now(tz())
     ranked = plan.rank(sess.open_slots(play, req), req, play, tz(), now)
     log(f"{len(ranked)} acceptable slot(s) for {req.describe()}:")
-    if not ranked and SLOT_DEBUG:
-        for raw in SLOT_DEBUG[:8]:
-            log(f"  rejected: {raw}")
+    if not ranked:
+        log("  nothing usable" + sess.why_none(req, play, now))
     for s in ranked[:10]:
         log(f"  {s.court:10} {s.start:%-I:%M %p}  {s.duration} min")
     slot, _ = book_best(sess, req, play, now, ranked, allow_booking=False)  # test: never books

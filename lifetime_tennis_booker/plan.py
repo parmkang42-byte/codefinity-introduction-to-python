@@ -150,13 +150,24 @@ def window(req: Request, play_date: date, tz: ZoneInfo) -> tuple[datetime, datet
     return act, last
 
 
-def acceptable(slot: Slot, req: Request, play_date: date, tz: ZoneInfo, now: datetime) -> bool:
+def reject_reason(slot: Slot, req: Request, play_date: date, tz: ZoneInfo, now: datetime) -> str | None:
+    """Why ``slot`` can't be booked for ``req`` (None if it can)."""
     pref = datetime.combine(play_date, req.preferred_time(), tzinfo=tz)
-    return (slot.start.date() == play_date
-            and abs((slot.start - pref).total_seconds()) <= req.flex * 60
-            and slot.duration in DURATIONS
-            and slot.start - timedelta(days=DAYS_AHEAD) <= now      # already open
-            and slot.start > now)                                   # not already started
+    if slot.start.date() != play_date:
+        return "different day"
+    if abs((slot.start - pref).total_seconds()) > req.flex * 60:
+        return f"outside ±{req.flex} min"
+    if slot.duration not in DURATIONS:
+        return f"only {slot.duration} min free"
+    if slot.start - timedelta(days=DAYS_AHEAD) > now:
+        return "not open for booking yet"
+    if slot.start <= now:
+        return "already started"
+    return None
+
+
+def acceptable(slot: Slot, req: Request, play_date: date, tz: ZoneInfo, now: datetime) -> bool:
+    return reject_reason(slot, req, play_date, tz, now) is None
 
 
 def rank(slots: list[Slot], req: Request, play_date: date, tz: ZoneInfo, now: datetime) -> list[Slot]:
