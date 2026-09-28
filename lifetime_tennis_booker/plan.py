@@ -48,7 +48,8 @@ class Request:
         return time(int(h), int(m))
 
     def describe(self) -> str:
-        when = f"every {self.day.capitalize()}" if self.weekly else self.day
+        when = (f"every {self.day.capitalize()}" if self.weekly
+                else f"{date.fromisoformat(self.day):%a %b %-d, %Y}")
         return f"[{self.id}] {when} around {to_12h(self.preferred_time())} (±{self.flex} min)"
 
 
@@ -63,12 +64,17 @@ class Slot:
 # ---------------------------------------------------------------- parsing
 
 def parse_time(text: str) -> str:
-    """'8', '8am', '8:00 AM', '18:30' -> 'HH:MM' (24h)."""
+    """'8', '8am', '8a', '8:00 AM', '18:30', '1830', '18' -> 'HH:MM' (24h).
+    Without am/pm the hour is read on the 24-hour clock ('8' = 8 AM, '18' = 6 PM)."""
     t = text.strip().lower().replace(".", "")
-    m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", t)
+    m = (re.fullmatch(r"(\d{1,2})(?:[:h](\d{2}))?\s*(am?|pm?)?", t)
+         or re.fullmatch(r"(\d{1,2})(\d{2})\s*(am?|pm?)?", t))        # 0800, 1830
     if not m:
-        raise ValueError(f"can't read time {text!r} (try 8:00 AM or 18:30)")
-    hour, minute, ampm = int(m.group(1)), int(m.group(2) or 0), m.group(3)
+        raise ValueError(f"can't read time {text!r} (try 8, 8:00 AM, 18:30 or 1830)")
+    hour, minute = int(m.group(1)), int(m.group(2) or 0)
+    ampm = {"a": "am", "p": "pm"}.get(m.group(3), m.group(3))
+    if ampm and not 1 <= hour <= 12:
+        raise ValueError(f"time out of range: {text!r}")
     if ampm == "pm" and hour != 12:
         hour += 12
     if ampm == "am" and hour == 12:
@@ -78,18 +84,39 @@ def parse_time(text: str) -> str:
     return f"{hour:02d}:{minute:02d}"
 
 
-def parse_day(text: str) -> str:
-    """'Saturday'/'sat' -> 'saturday'; '2026-10-10' or '10/10/2026' -> '2026-10-10'."""
-    t = text.strip().lower()
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def parse_day(text: str, today: date | None = None) -> str:
+    """'Saturday'/'sat' -> 'saturday'; a date -> 'YYYY-MM-DD'.
+
+    Dates: '2026-10-10', '10/10/2026', '10/10/26', and without a year '10/10',
+    '10-10', 'Oct 10', 'October 10' (the next time that date comes around)."""
+    t = " ".join(text.strip().lower().replace(",", " ").split())
     for name in WEEKDAYS:
         if t == name or (len(t) >= 3 and name.startswith(t)):
             return name
-    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"):
+    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y", "%m-%d-%Y", "%b %d %Y", "%B %d %Y"):
         try:
             return datetime.strptime(t, fmt).date().isoformat()
         except ValueError:
             pass
-    raise ValueError(f"can't read day {text!r} (try Saturday or 2026-10-10)")
+    m = re.fullmatch(r"(\d{1,2})[/-](\d{1,2})", t)
+    n = re.fullmatch(r"([a-z]{3,9})\.? (\d{1,2})", t)
+    if n and n.group(1)[:3] in MONTHS:
+        m, month, day = n, MONTHS.index(n.group(1)[:3]) + 1, int(n.group(2))
+    elif m:
+        month, day = int(m.group(1)), int(m.group(2))
+    if m:
+        today = today or date.today()
+        for year in (today.year, today.year + 1, today.year + 2, today.year + 3, today.year + 4):
+            try:
+                d = date(year, month, day)
+            except ValueError:
+                continue                                  # e.g. Feb 29 in a non-leap year
+            if d >= today:
+                return d.isoformat()
+    raise ValueError(f"can't read day {text!r} (try Saturday, 10/10 or 2026-10-10)")
 
 
 def to_12h(t: time) -> str:

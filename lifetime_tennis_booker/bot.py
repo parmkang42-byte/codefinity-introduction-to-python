@@ -196,7 +196,7 @@ def cmd_check(args) -> int:
 
 def cmd_try(args) -> int:
     """Show (or with LT_BOOK=true, make) the best booking for a date right now, ignoring timing."""
-    req = plan.Request(plan.parse_day(args.day), plan.parse_time(args.time), args.flex)
+    req = new_request(args)
     if req.weekly:
         sys.exit("try needs a date, e.g. 2026-10-03")
     play = datetime.fromisoformat(req.day).date()
@@ -239,7 +239,7 @@ def cmd_probe(args) -> int:
 
 def cmd_booktest(args) -> int:
     """End-to-end check: really book the best slot for a date, then cancel it at once."""
-    req = plan.Request(plan.parse_day(args.day), plan.parse_time(args.time), args.flex)
+    req = new_request(args)
     if req.weekly:
         sys.exit("booktest needs a date, e.g. 2026-10-03")
     play = datetime.fromisoformat(req.day).date()
@@ -267,8 +267,22 @@ def cmd_booktest(args) -> int:
     return 0 if ok else 1
 
 
+def new_request(args) -> plan.Request:
+    today = datetime.now(tz()).date()
+    return plan.Request(plan.parse_day(args.day, today), plan.parse_time(args.time), args.flex)
+
+
 def cmd_add(args) -> int:
-    req = plan.Request(plan.parse_day(args.day), plan.parse_time(args.time), args.flex)
+    req = new_request(args)
+    now = datetime.now(tz())
+    if not req.weekly:
+        play = datetime.fromisoformat(req.day).date()
+        # The bot books at the moment a court opens (8 days ahead); that has to be still to come.
+        if play < now.date() or plan.window(req, play, tz())[1] < now:
+            notify("Court request NOT added",
+                   f"{req.describe()}: that time is already open for booking (or past), so the "
+                   "bot can't catch its opening. Book it in the Life Time app instead.")
+            return 1
     reqs = plan.load(REQUESTS) + [req]
     plan.save(REQUESTS, reqs)
     notify("Court request added", req.describe())
@@ -312,6 +326,14 @@ def main() -> int:
     sub.add_parser("probe")
     sub.add_parser("check").add_argument("--lookahead", type=int, default=65)
     args = p.parse_args()
+    try:
+        return run(args)
+    except ValueError as exc:                    # a day or time it couldn't read
+        notify("Court bot: couldn't read that", str(exc))
+        return 1
+
+
+def run(args) -> int:
     return {"add": cmd_add, "try": cmd_try, "remove": cmd_remove, "list": cmd_list,
             "probe": cmd_probe, "check": cmd_check, "booktest": cmd_booktest}[args.cmd](args)
 
