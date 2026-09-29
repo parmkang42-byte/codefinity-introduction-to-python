@@ -350,7 +350,7 @@ def main() -> int:
         s.add_argument("--day", required=True)
         s.add_argument("--time", required=True)
         s.add_argument("--flex", type=int, default=90)
-        s.add_argument("--courts", default="", help="only these courts, e.g. '5,6' (blank = any)")
+        s.add_argument("--courts", default="", help="only these courts, e.g. '4,5' (blank = any)")
     sub.add_parser("remove").add_argument("--id", required=True)
     sub.add_parser("list")
     sub.add_parser("probe")
