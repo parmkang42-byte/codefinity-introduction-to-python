@@ -27,6 +27,9 @@ on:
       id:
         description: "For remove: the request id shown by list (or 'all')"
         required: false
+      courts:
+        description: "Only these courts, e.g. 5,6 (blank = any court)"
+        required: false
   # The phone-friendly "Court: ..." forms call this workflow.
   workflow_call:
     inputs:
@@ -35,6 +38,7 @@ on:
       time: {type: string, required: false, default: ""}
       flex: {type: string, required: false, default: "90"}
       id: {type: string, required: false, default: ""}
+      courts: {type: string, required: false, default: ""}
 
 permissions:
   contents: write     # to save the request list (requests.json)
@@ -77,12 +81,13 @@ jobs:
           IN_TIME: ${{ inputs.time }}
           IN_FLEX: ${{ inputs.flex }}
           IN_ID: ${{ inputs.id }}
+          IN_COURTS: ${{ inputs.courts }}
         run: |
           if [ "$EVENT" = "schedule" ]; then
             python bot.py check
           else
             case "$ACTION" in
-              add|try|booktest) python bot.py "$ACTION" --day "$IN_DAY" --time "$IN_TIME" --flex "$IN_FLEX" ;;
+              add|try|booktest) python bot.py "$ACTION" --day "$IN_DAY" --time "$IN_TIME" --flex "$IN_FLEX" --courts "$IN_COURTS" ;;
               remove)  python bot.py remove --id "$IN_ID" ;;
               probe)   python bot.py probe ;;
               check)   python bot.py check ;;

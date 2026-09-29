@@ -38,6 +38,7 @@ class Request:
     flex: int = 90              # minutes either side
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:6])
     booked: list[str] = field(default_factory=list)   # play dates already booked/attempted
+    courts: list[int] = field(default_factory=list)   # only these court numbers (empty = any)
 
     @property
     def weekly(self) -> bool:
@@ -50,7 +51,8 @@ class Request:
     def describe(self) -> str:
         when = (f"every {self.day.capitalize()}" if self.weekly
                 else f"{date.fromisoformat(self.day):%a %b %-d, %Y}")
-        return f"[{self.id}] {when} around {to_12h(self.preferred_time())} (±{self.flex} min)"
+        where = f", Court {' or '.join(map(str, self.courts))} only" if self.courts else ""
+        return f"[{self.id}] {when} around {to_12h(self.preferred_time())} (±{self.flex} min){where}"
 
 
 @dataclass
@@ -119,6 +121,16 @@ def parse_day(text: str, today: date | None = None) -> str:
     raise ValueError(f"can't read day {text!r} (try Saturday, 10/10 or 2026-10-10)")
 
 
+def parse_courts(text: str) -> list[int]:
+    """'5,6', '5 or 6', 'Court 5, Court 6' -> [5, 6]; '' or 'any' -> [] (any court)."""
+    return sorted({int(n) for n in re.findall(r"\d+", text or "")})
+
+
+def court_number(name: str) -> int | None:
+    m = re.search(r"\d+", name or "")
+    return int(m.group()) if m else None
+
+
 def to_12h(t: time) -> str:
     return datetime.combine(date(2000, 1, 1), t).strftime("%-I:%M %p")
 
@@ -157,6 +169,8 @@ def reject_reason(slot: Slot, req: Request, play_date: date, tz: ZoneInfo, now: 
         return "different day"
     if abs((slot.start - pref).total_seconds()) > req.flex * 60:
         return f"outside ±{req.flex} min"
+    if req.courts and court_number(slot.court) not in req.courts:
+        return "not a requested court"
     if slot.duration not in DURATIONS:
         return f"only {slot.duration} min free"
     if slot.start - timedelta(days=DAYS_AHEAD) > now:
