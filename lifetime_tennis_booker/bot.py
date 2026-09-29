@@ -297,7 +297,7 @@ def cmd_add(args) -> int:
     reqs = plan.load(REQUESTS) + [req]
     plan.save(REQUESTS, reqs)
     notify("Court request added", req.describe())
-    return cmd_list(args)
+    return cmd_list(args, push=False)
 
 
 def book_now(req: plan.Request, play) -> int:
@@ -322,19 +322,22 @@ def cmd_remove(args) -> int:
         return 1
     plan.save(REQUESTS, keep)
     log(f"removed {len(reqs) - len(keep)} request(s)")
-    return cmd_list(args)
+    return cmd_list(args)                          # pushes the remaining list
 
 
-def cmd_list(args) -> int:
+def cmd_list(args, push: bool = True) -> int:
     reqs = plan.load(REQUESTS)
     zone = tz()
     today = datetime.now(zone).date()
-    if not reqs:
-        log("no court requests on file")
+    lines = []
     for r in reqs:
         play = plan.next_play_date(r, today)
         nxt = f"next: {play:%a %b %-d}, tries at {plan.window(r, play, zone)[0]:%a %b %-d %-I:%M %p}" if play else "done"
-        log(f"{r.describe()} - {nxt}")
+        lines.append(f"{r.describe()} - {nxt}")
+    for line in lines or ["no court requests on file"]:
+        log(line)
+    if push and os.environ.get("NTFY_TOPIC"):
+        notify("Tennis requests", "\n".join(lines) or "No court requests on file")
     return 0
 
 
