@@ -15,7 +15,7 @@ on:
         options: ["90", "60", "30", "0"]
         default: "90"
       courts:
-        description: "Only these courts, e.g. 5,6 for the ball-machine courts (blank = any court)"
+        description: "Only these courts, e.g. 4,5 for the ball-machine courts (blank = any court)"
         required: false
 
 permissions:
