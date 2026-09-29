@@ -14,6 +14,9 @@ on:
         type: choice
         options: ["90", "60", "30", "0"]
         default: "90"
+      courts:
+        description: "Only these courts, e.g. 5,6 for the ball-machine courts (blank = any court)"
+        required: false
 
 permissions:
   contents: write
@@ -21,5 +24,5 @@ permissions:
 jobs:
   add:
     uses: ./.github/workflows/court-bot.yml
-    with: {action: add, day: "${{ inputs.day }}", time: "${{ inputs.time }}", flex: "${{ inputs.flex }}"}
+    with: {action: add, day: "${{ inputs.day }}", time: "${{ inputs.time }}", flex: "${{ inputs.flex }}", courts: "${{ inputs.courts }}"}
     secrets: inherit

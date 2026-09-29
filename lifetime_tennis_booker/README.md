@@ -12,7 +12,7 @@ these, and tap **Run workflow**:
 
 | workflow | fill in | what happens |
 |---|---|---|
-| **Court: add request** | day, time, flex | Saves a request. The day can be a weekday (`Saturday`), which repeats every week, or a date (`10/10`, `Oct 10`, `10/10/2026`), which is booked once. A date without a year means the next time it comes around. The time can be `8`, `8:00 AM`, `7pm`, `7p`, `18:30` or `1830`. Without am/pm it's the 24-hour clock (`8` = 8 AM, `18` = 6 PM). Flex is how many minutes earlier or later are OK. If that date is already open for booking (less than 8 days away), it books the best free court right away instead of saving the request. |
+| **Court: add request** | day, time, flex, courts | Saves a request. The day can be a weekday (`Saturday`), which repeats every week, or a date (`10/10`, `Oct 10`, `10/10/2026`), which is booked once. A date without a year means the next time it comes around. The time can be `8`, `8:00 AM`, `7pm`, `7p`, `18:30` or `1830`. Without am/pm it's the 24-hour clock (`8` = 8 AM, `18` = 6 PM). Flex is how many minutes earlier or later are OK. Courts is optional: `5,6` books only Court 5 or 6 (e.g. the ball-machine courts); blank means any court. If that date is already open for booking (less than 8 days away), it books the best free court right away instead of saving the request. |
 | **Court: list requests** | – | Shows your requests with their ids, and when each one will next be tried. |
 | **Court: remove request** | id | Deletes a request. Enter `all` to clear the list. |
 | **Court: test (what would it book?)** | a date, time, flex | Searches right now and reports what it *would* book. It never books. |

@@ -109,7 +109,7 @@ class Session:
         seen: dict[tuple, str] = {}
         for s in sorted(self.last_seen, key=lambda s: (s.start, -s.duration)):
             why = plan.reject_reason(s, req, play_date, tz(), now)
-            if why and not why.startswith("outside"):
+            if why and not why.startswith("outside") and why != "not a requested court":
                 seen.setdefault((s.court, s.start), f"{s.court} {s.start:%-I:%M %p} ({why})")
         return ("; free nearby but not usable: " + ", ".join(list(seen.values())[:6])) if seen else ""
 
@@ -281,7 +281,8 @@ def cmd_booktest(args) -> int:
 
 def new_request(args) -> plan.Request:
     today = datetime.now(tz()).date()
-    return plan.Request(plan.parse_day(args.day, today), plan.parse_time(args.time), args.flex)
+    return plan.Request(plan.parse_day(args.day, today), plan.parse_time(args.time), args.flex,
+                        courts=plan.parse_courts(getattr(args, "courts", "")))
 
 
 def cmd_add(args) -> int:
@@ -349,6 +350,7 @@ def main() -> int:
         s.add_argument("--day", required=True)
         s.add_argument("--time", required=True)
         s.add_argument("--flex", type=int, default=90)
+        s.add_argument("--courts", default="", help="only these courts, e.g. '5,6' (blank = any)")
     sub.add_parser("remove").add_argument("--id", required=True)
     sub.add_parser("list")
     sub.add_parser("probe")

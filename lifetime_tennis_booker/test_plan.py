@@ -106,3 +106,27 @@ def test_reject_reason_explains_short_gaps():
     assert reject_reason(slot(play, "18:00", 60), req, play, PT, now) == "only 60 min free"
     assert reject_reason(slot(play, "21:00", 120), req, play, PT, now) == "outside ±90 min"
     assert reject_reason(slot(play, "18:30", 90), req, play, PT, now) is None
+
+
+@pytest.mark.parametrize("text,want", [("5,6", [5, 6]), ("5 or 6", [5, 6]), ("Court 6, Court 5", [5, 6]),
+                                       ("", []), ("any", [])])
+def test_parse_courts(text, want):
+    from plan import parse_courts
+    assert parse_courts(text) == want
+
+
+def test_only_requested_courts_are_booked():
+    play = date(2026, 10, 11)
+    req = Request("sunday", "08:00", 90, courts=[5, 6])
+    now = datetime(2026, 10, 3, 9, 0, tzinfo=PT)                # the 9:00 court has opened too
+    got = rank([slot(play, "08:00", 120, "Court 2"), slot(play, "08:00", 90, "Court 6"),
+                slot(play, "09:00", 120, "Court 5")], req, play, PT, now)
+    assert [s.court for s in got] == ["Court 5", "Court 6"]      # 120 min on Court 5 beats 90 on Court 6
+    assert "Court 5 or 6 only" in req.describe()
+
+
+def test_old_saved_requests_still_load(tmp_path):
+    from plan import load
+    p = tmp_path / "r.json"
+    p.write_text('[{"day":"saturday","time":"08:00","flex":90,"id":"5b37b0","booked":[]}]')
+    assert load(p)[0].courts == []
