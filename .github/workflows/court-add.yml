@@ -1,4 +1,4 @@
-name: "Court: add request"
+name: "🎾 Court: add request"
 
 on:
   workflow_dispatch:

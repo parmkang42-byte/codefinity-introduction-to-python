@@ -1,4 +1,4 @@
-name: "Court: test (what would it book?)"
+name: "🎾 Court: test (what would it book?)"
 
 on:
   workflow_dispatch:
