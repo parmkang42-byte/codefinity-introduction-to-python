@@ -3,15 +3,11 @@
 A request is "a court on <day> around <time>, give or take <flex> minutes".
 ``day`` is either a weekday name (repeats every week) or a YYYY-MM-DD date.
 
-Life Time opens each court slot ``OPEN_LEAD`` (8 days and 1 hour) before it
-starts (a Saturday 8:00 AM slot opens the Friday before at 7:00 AM).
-So for a request around time T:
-
-* nothing is booked before T opens - grabbing an earlier slot first could
-  block the preferred one;
-* at T we take the best slot already open (T itself, else the closest earlier
-  time within the flex window);
-* if nothing fits, later times (T+30, T+60, ...) are tried as each one opens.
+Life Time opens a whole day's courts at once, at ``RELEASE_TIME`` (9:00 AM)
+``DAYS_AHEAD`` (8) days before: every Saturday court opens the Friday before
+at 9:00 AM. So for a request on day D around time T, at that moment the bot
+takes the best open slot within T ± flex, retrying for a few minutes in case
+slots appear a little late.
 
 "Best" means longest duration first (120 before 90 minutes), then closest to T.
 """
@@ -27,7 +23,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 DAYS_AHEAD = 8
-OPEN_LEAD = timedelta(days=DAYS_AHEAD, hours=1)   # how long before its start a slot opens
+RELEASE_TIME = time(9, 0)      # local time a day's courts open, DAYS_AHEAD days before
+RETRY_MINUTES = 5              # keep trying this long after the release
 DURATIONS = (120, 90)          # minutes, most preferred first
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
@@ -151,18 +148,15 @@ def next_play_date(req: Request, today: date) -> date | None:
     return first + timedelta(days=(target - first.weekday()) % 7)
 
 
-def opens_at(play_date: date, t: time, tz: ZoneInfo) -> datetime:
-    """When a slot starting at ``t`` on ``play_date`` becomes bookable."""
-    # Aware-datetime arithmetic in one zone is wall-clock arithmetic, so this
-    # stays on the local clock across DST changes.
-    return datetime.combine(play_date, t, tzinfo=tz) - OPEN_LEAD
+def opens_at(play_date: date, tz: ZoneInfo) -> datetime:
+    """When the courts for ``play_date`` become bookable (all at once)."""
+    return datetime.combine(play_date - timedelta(days=DAYS_AHEAD), RELEASE_TIME, tzinfo=tz)
 
 
 def window(req: Request, play_date: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
     """(first moment to act, last moment worth trying) for this request."""
-    act = opens_at(play_date, req.preferred_time(), tz)
-    last = act + timedelta(minutes=req.flex)
-    return act, last
+    act = opens_at(play_date, tz)
+    return act, act + timedelta(minutes=RETRY_MINUTES)
 
 
 def reject_reason(slot: Slot, req: Request, play_date: date, tz: ZoneInfo, now: datetime) -> str | None:
@@ -176,7 +170,7 @@ def reject_reason(slot: Slot, req: Request, play_date: date, tz: ZoneInfo, now: 
         return "not a requested court"
     if slot.duration not in DURATIONS:
         return f"only {slot.duration} min free"
-    if slot.start - OPEN_LEAD > now:
+    if opens_at(play_date, tz) > now:
         return "not open for booking yet"
     if slot.start <= now:
         return "already started"

@@ -1,5 +1,5 @@
 """Court-request bot: keeps a list of wanted courts and books each one the
-moment it opens (8 days and 1 hour ahead), via Life Time's booking API.
+moment its day opens (9:00 AM, 8 days ahead), via Life Time's booking API.
 
     python bot.py add --day saturday --time "8:00 AM" [--flex 90]
     python bot.py add --day 2026-10-10 --time 7pm
