@@ -48,10 +48,11 @@ def test_weekly_next_play_date_is_8_days_out():
     assert next_play_date(Request("saturday", "08:00"), fri) == date(2026, 10, 10)
 
 
-def test_window_opens_8_days_and_1_hour_before():
-    act, last = window(Request("saturday", "08:00", 90), date(2026, 10, 10), PT)
-    assert act == datetime(2026, 10, 2, 7, 0, tzinfo=PT)
-    assert last == datetime(2026, 10, 2, 8, 30, tzinfo=PT)
+def test_whole_day_opens_at_9am_8_days_before():
+    for t in ("08:00", "16:30", "06:00"):
+        act, last = window(Request("saturday", t, 90), date(2026, 10, 10), PT)
+        assert act == datetime(2026, 10, 2, 9, 0, tzinfo=PT)
+        assert last == datetime(2026, 10, 2, 9, 5, tzinfo=PT)
 
 
 def test_rank_prefers_120_then_closest_and_only_open_slots():
@@ -59,27 +60,27 @@ def test_rank_prefers_120_then_closest_and_only_open_slots():
     req = Request(play.isoformat(), "08:00", 90)
     slots = [slot(play, "08:00", 90), slot(play, "07:00", 120), slot(play, "08:30", 120),
              slot(play, "10:00", 120), slot(play, "07:30", 60)]
-    now = datetime(2026, 10, 2, 7, 0, 5, tzinfo=PT)          # 8:30 hasn't opened yet (opens 7:30)
+    now = datetime(2026, 10, 2, 9, 0, 5, tzinfo=PT)          # the whole day just opened
     best = rank(slots, req, play, PT, now)
-    assert [(s.start.strftime("%H:%M"), s.duration) for s in best] == [("07:00", 120), ("08:00", 90)]
-    later = rank(slots, req, play, PT, now + timedelta(minutes=30))   # now 8:30 is open
-    assert (later[0].start.strftime("%H:%M"), later[0].duration) == ("08:30", 120)
+    assert [(s.start.strftime("%H:%M"), s.duration) for s in best] == [("08:30", 120), ("07:00", 120),
+                                                                         ("08:00", 90)]
+    assert rank(slots, req, play, PT, now - timedelta(minutes=1)) == []   # 8:59 - not open yet
 
 
 def test_due_only_near_act_moment_and_not_twice():
     req = Request("saturday", "08:00", 90)
-    before = datetime(2026, 10, 2, 6, 10, tzinfo=PT)
+    before = datetime(2026, 10, 2, 8, 10, tzinfo=PT)
     assert due([req], before, PT, timedelta(minutes=65)) == [(req, date(2026, 10, 10))]
     assert due([req], datetime(2026, 10, 2, 5, 0, tzinfo=PT), PT, timedelta(minutes=65)) == []
-    assert due([req], datetime(2026, 10, 2, 8, 0, tzinfo=PT), PT, timedelta(minutes=65))  # late but in window
+    assert due([req], datetime(2026, 10, 2, 9, 3, tzinfo=PT), PT, timedelta(minutes=65))  # late but in window
     req.booked.append("2026-10-10")
     assert due([req], before, PT, timedelta(minutes=65)) == []
 
 
 def test_dst_week_uses_local_clock():
-    # DST ends Sun Nov 1 2026; a Sat Nov 7 8 AM court opens Fri Oct 30 7 AM PDT.
+    # DST ends Sun Nov 1 2026; Sat Nov 7 (PST) courts open Fri Oct 30 9 AM PDT.
     act, _ = window(Request("saturday", "08:00"), date(2026, 11, 7), PT)
-    assert act.utcoffset() == timedelta(hours=-7) and act.hour == 7
+    assert act.utcoffset() == timedelta(hours=-7) and act.hour == 9
 
 
 def test_prune_drops_done_and_past_one_offs():
