@@ -1,5 +1,5 @@
 """Court-request bot: keeps a list of wanted courts and books each one the
-moment it opens (8 days ahead), via Life Time's booking API.
+moment it opens (8 days and 1 hour ahead), via Life Time's booking API.
 
     python bot.py add --day saturday --time "8:00 AM" [--flex 90]
     python bot.py add --day 2026-10-10 --time 7pm
@@ -333,6 +333,10 @@ def cmd_list(args, push: bool = True) -> int:
     lines = []
     for r in reqs:
         play = plan.next_play_date(r, today)
+        while play and r.weekly and play.isoformat() in r.booked:    # already handled -> next week
+            play += timedelta(days=7)
+        if play and play.isoformat() in r.booked:
+            play = None
         nxt = f"next: {play:%a %b %-d}, tries at {plan.window(r, play, zone)[0]:%a %b %-d %-I:%M %p}" if play else "done"
         lines.append(f"{r.describe()} - {nxt}")
     for line in lines or ["no court requests on file"]:

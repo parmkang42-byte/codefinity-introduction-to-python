@@ -3,8 +3,8 @@
 A request is "a court on <day> around <time>, give or take <flex> minutes".
 ``day`` is either a weekday name (repeats every week) or a YYYY-MM-DD date.
 
-Life Time opens each court slot ``DAYS_AHEAD`` days before it starts, at the
-same clock time (a Saturday 8:00 AM slot opens the Friday before at 8:00 AM).
+Life Time opens each court slot ``OPEN_LEAD`` (8 days and 1 hour) before it
+starts (a Saturday 8:00 AM slot opens the Friday before at 7:00 AM).
 So for a request around time T:
 
 * nothing is booked before T opens - grabbing an earlier slot first could
@@ -27,6 +27,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 DAYS_AHEAD = 8
+OPEN_LEAD = timedelta(days=DAYS_AHEAD, hours=1)   # how long before its start a slot opens
 DURATIONS = (120, 90)          # minutes, most preferred first
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
@@ -152,7 +153,9 @@ def next_play_date(req: Request, today: date) -> date | None:
 
 def opens_at(play_date: date, t: time, tz: ZoneInfo) -> datetime:
     """When a slot starting at ``t`` on ``play_date`` becomes bookable."""
-    return datetime.combine(play_date - timedelta(days=DAYS_AHEAD), t, tzinfo=tz)
+    # Aware-datetime arithmetic in one zone is wall-clock arithmetic, so this
+    # stays on the local clock across DST changes.
+    return datetime.combine(play_date, t, tzinfo=tz) - OPEN_LEAD
 
 
 def window(req: Request, play_date: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
@@ -173,7 +176,7 @@ def reject_reason(slot: Slot, req: Request, play_date: date, tz: ZoneInfo, now: 
         return "not a requested court"
     if slot.duration not in DURATIONS:
         return f"only {slot.duration} min free"
-    if slot.start - timedelta(days=DAYS_AHEAD) > now:
+    if slot.start - OPEN_LEAD > now:
         return "not open for booking yet"
     if slot.start <= now:
         return "already started"

@@ -1,7 +1,7 @@
 # Life Time tennis court bot
 
 Tell it a day and an approximate time. It books a court the moment Life Time
-opens that court for booking, 8 days ahead. It tries a **120-minute** court
+opens that court for booking, 8 days and 1 hour ahead. It tries a **120-minute** court
 first, then a **90-minute** one, within your time range. Everything is done
 from your phone.
 
@@ -25,18 +25,18 @@ ntfy (below).
 
 ## How the booking works
 
-Life Time opens each court slot 8 days before it starts, at the same clock
-time. A Saturday 8:00 AM court opens the Friday before at 8:00 AM. For a
-request like "Saturday around 8:00 AM, ±90 min":
+Life Time opens each court slot 8 days and 1 hour before it starts. A
+Saturday 8:00 AM court opens the Friday before at 7:00 AM. For a request
+like "Saturday around 8:00 AM, ±90 min":
 
-1. At exactly **8:00:00 Friday**, the bot takes the best court that is
-   already open. Longer beats shorter (120 minutes before 90), and closer to
-   8:00 beats farther. Earlier times such as 7:30, 7:00 and 6:30 opened
-   before 8:00 and count as already open.
+1. At exactly **7:00:00 Friday** (when the 8:00 AM court opens), the bot
+   takes the best court that is already open. Longer beats shorter (120
+   minutes before 90), and closer to 8:00 beats farther. Earlier times such
+   as 7:30, 7:00 and 6:30 opened before then and count as already open.
 2. If none of those fits, it stays on and checks 8:30, 9:00 and 9:30 as each
-   one opens.
-3. It never books a court **before** 8:00, because that could block your
-   preferred time.
+   one opens (at 7:30, 8:00 and 8:30 Friday).
+3. It never books a court before your preferred time has opened, because
+   that could block your preferred time.
 4. When it's done, it tells you what it booked or that it found nothing.
 
 **If Life Time asks for a CAPTCHA:** the bot never tries to solve or skip it.
