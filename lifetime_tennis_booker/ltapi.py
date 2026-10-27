@@ -373,3 +373,77 @@ def reserve(cfg: ApiConfig, slot, log) -> str:
     except Exception:
         cancel(cfg, reg_id, log, pending=True)
         raise
+
+
+# ---------------------------------------------------------------- my reservations
+
+@dataclass
+class Reservation:
+    start: "datetime"
+    end: "datetime"
+    court: str                  # "Court 5", or the event name for non-court reservations
+    kind: str                   # reservationType, e.g. "Tennis"
+    can_cancel: bool            # still inside Life Time's free-cancel window
+    online_cancel: bool         # Life Time offers (enabled) online cancel
+    registration_id: str        # what the cancel call needs (never logged)
+    club_phone: str
+    too_late_message: str
+
+    @property
+    def minutes(self) -> int:
+        return int((self.end - self.start).total_seconds() // 60)
+
+    def label(self) -> str:
+        end = f"{self.end:%-I:%M %p}"
+        return f"{self.start:%a %b %-d}, {self.start:%-I:%M}–{end}, {self.court}"
+
+
+COURT_RE = re.compile(r"\bCourt\s*\d+\b", re.I)
+
+
+def parse_reservation(r: dict) -> Reservation:
+    from datetime import datetime
+    reg = r.get("registration") or {}
+    rule = (reg.get("rules") or {}).get("tooLateCancelRule") or {}
+    online = None
+    for member in reg.get("registeredMembers") or []:
+        for cta in member.get("cancelCtas") or []:
+            if cta.get("method") == "online" and cta.get("registrationId"):
+                online = cta
+    texts = [str(r.get(k) or "") for k in ("location", "locationName", "eventName")]
+    court = next((m.group(0).title() for t in texts if (m := COURT_RE.search(t))), None)
+    return Reservation(
+        start=datetime.fromisoformat(r["start"]), end=datetime.fromisoformat(r["end"]),
+        court=court or r.get("eventName") or r.get("locationName") or "?",
+        kind=str(r.get("reservationType") or r.get("category") or ""),
+        can_cancel=bool(rule.get("canCancel", True)),
+        online_cancel=bool(online) and not online.get("disabled"),
+        registration_id=(online or {}).get("registrationId", ""),
+        club_phone=str(reg.get("clubPhone") or ""),
+        too_late_message=str(rule.get("errorMessage") or "Too late to cancel."),
+    )
+
+
+def my_reservations(cfg: ApiConfig) -> list[Reservation]:
+    """The member's upcoming reservations, soonest first (same call as the My Reservations page)."""
+    status, body = _request("GET", cfg.apim_url + "ux/web-schedules/v3/reservations", base_headers(cfg))
+    if status != 200 or not isinstance(body, dict):
+        raise ApiError(f"couldn't read your reservations (HTTP {status}): {error_text(body)}")
+    out = []
+    for r in body.get("results") or []:
+        try:
+            out.append(parse_reservation(r))
+        except (KeyError, ValueError):
+            continue
+    return sorted(out, key=lambda x: x.start)
+
+
+def cancel_reservation(cfg: ApiConfig, res: Reservation, log) -> tuple[bool, str]:
+    """Cancel a confirmed reservation the way the website's Cancel button does.
+    Returns (ok, message). Nothing personal is logged."""
+    if not res.registration_id:
+        return False, "Life Time gave no online-cancel option for this reservation"
+    status, body = _request("DELETE", f"{cfg.apim_url}sys/registrations/V3/ux/resource/0/attendees/"
+                                      f"{urllib.parse.quote(res.registration_id, safe='')}", _reg_headers(cfg))
+    log(f"cancel reservation: HTTP {status}" + ("" if status in (200, 204) else f"; {_notification(body)}"))
+    return status in (200, 204), ("" if status in (200, 204) else _notification(body))

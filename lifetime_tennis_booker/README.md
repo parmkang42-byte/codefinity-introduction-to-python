@@ -7,15 +7,35 @@ from your phone.
 
 ## Using it from your phone
 
-In the GitHub app or on github.com, open this repo → **Actions**, pick one of
-these, and tap **Run workflow**:
+Everything goes through one form, **🎾 Tennis**. Open it with your
+home-screen shortcut (`.../actions/workflows/court-add.yml`), or in GitHub go
+to **Actions → 🎾 Tennis**, tap **Run workflow**, pick what you want, fill in
+the boxes it needs, and tap the green button. The answer arrives as a phone
+notification in about 20 seconds.
 
-| workflow | fill in | what happens |
+| What would you like to do? | fill in | what happens |
 |---|---|---|
-| **🎾 Court: add request** | day, time, flex, courts | Saves a request. The day can be a weekday (`Saturday`), which repeats every week, or a date (`10/10`, `Oct 10`, `10/10/2026`), which is booked once. A date without a year means the next time it comes around. The time can be `8`, `8:00 AM`, `7pm`, `7p`, `18:30` or `1830`. Without am/pm it's the 24-hour clock (`8` = 8 AM, `18` = 6 PM). Flex is how many minutes earlier or later are OK. Courts is optional: `4,5` books only Court 4 or 5 (the ball-machine courts); blank means any court. If that date is already open for booking (less than 8 days away), it books the best free court right away instead of saving the request. |
-| **🎾 Court: list requests** | – | Shows your requests with their ids, and when each one will next be tried. |
-| **🎾 Court: remove request** | id | Deletes a request. Enter `all` to clear the list. |
-| **🎾 Court: test (what would it book?)** | a date, time, flex | Searches right now and reports what it *would* book. It never books. |
+| **My bookings** | – | Lists your upcoming Life Time reservations, numbered, straight from your account (including ones you made in the app). |
+| **Book a court** | day, time, (courts), (flex) | `10/31` books once; `Saturday` repeats every week. If that day is already open (under 8 days away) it books right away; otherwise it books at 9:00 AM, 8 days before. |
+| **Cancel a booking** | day (and time if you have two that day) | Cancels that reservation. `10/31`, `Saturday` (the next one) or its number from **My bookings** all work. Leave the day blank to just see the list. |
+| **My weekly requests** | – | Shows your repeating requests and when each one next books. |
+| **Stop a weekly request** | day | `Saturday` stops the Saturday request (`all` stops every one). Bookings already made are kept. |
+| **What's free? (never books)** | a date, time | Shows what it *would* book right now. |
+
+Typing rules: a date can be `10/31`, `Oct 31` or `10/31/2026` (no year = the
+next one). A time can be `8`, `8:00 AM`, `7p`, `4:30pm` or `18:30`; a number on
+its own is the 24-hour clock (`8` = 8 AM, `18` = 6 PM). **Courts** `4,5` limits
+it to the ball-machine courts; blank means any court. **Flex** is how many
+minutes earlier or later are OK (default 90).
+
+**Cancelling:** Life Time marks court reservations as not editable online and
+shows "Call to cancel" on its website, even inside the free-cancel window (up
+to 24 hours before). The bot tries the same cancel the website's button would
+use; if Life Time refuses, the notification says so and gives the club's phone
+number. More than 24 hours before is required either way.
+
+You can also just tell Claude ("what do I have booked?", "cancel Sunday's
+court") in the chat where this bot was built, and it will run the form for you.
 
 **Tennis court bot (automatic + advanced)** is the hourly booker. You don't
 need to run it yourself.

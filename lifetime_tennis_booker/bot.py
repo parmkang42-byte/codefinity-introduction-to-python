@@ -17,6 +17,7 @@ NTFY_TOPIC (optional push notifications), LT_BOOK=true to actually book
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -50,13 +51,14 @@ def notify(title: str, message: str, urgent: bool = False) -> None:
     topic = os.environ.get("NTFY_TOPIC")
     if not topic:
         return
-    headers = {"Title": title, "Tags": "tennis"}
+    # JSON publishing, so titles can carry emoji (HTTP headers can't).
+    body = {"topic": topic, "title": title, "message": message, "tags": ["tennis"]}
     if urgent:                                     # rings through on the phone
-        headers.update({"Priority": "urgent", "Tags": "tennis,rotating_light"})
+        body.update(priority=5, tags=["tennis", "rotating_light"])
     try:
         urllib.request.urlopen(urllib.request.Request(
-            f"https://ntfy.sh/{topic}", data=message.encode(), headers=headers),
-            timeout=10)
+            "https://ntfy.sh/", data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"}), timeout=10)
     except Exception as exc:
         log(f"notification failed: {exc}")
 
@@ -199,7 +201,7 @@ def cmd_check(args) -> int:
     for req, play in todo:
         try:
             result = run_request(sess, req, play)
-            notify("Tennis court", result)
+            notify(result_title(result), result)
         except Exception as exc:
             failed = True
             notify("Tennis booking FAILED", f"{req.describe()}: {exc}")
@@ -334,13 +336,14 @@ def cmd_add(args) -> int:
     if not req.weekly:
         play = datetime.fromisoformat(req.day).date()
         if play < now.date():
-            notify("Court request NOT added", f"{req.describe()}: that date has passed.")
+            notify("🎾 Not saved", f"{req.describe()}: that date has passed.")
             return 1
         if plan.window(req, play, tz())[0] <= now:
             return book_now(req, play)
     reqs = plan.load(REQUESTS) + [req]
     plan.save(REQUESTS, reqs)
-    notify("Court request added", req.describe())
+    notify("🎾 Weekly request saved" if req.weekly else "🎾 Request saved",
+           f"{req.describe()}\nThe bot books it at 9:00 AM, 8 days before.")
     return cmd_list(args, push=False)
 
 
@@ -354,19 +357,112 @@ def book_now(req: plan.Request, play) -> int:
     except Exception as exc:
         notify("Tennis booking FAILED", f"{req.describe()}: {exc}")
         return 1
-    notify("Tennis court", result)
+    notify(result_title(result), result)
     return 0
 
 
+def result_title(result: str) -> str:
+    return {"Booked": "🎾 Court booked", "Held": "🎾 Court HELD - confirm now",
+            "Would": "🎾 Would book (test mode)"}.get(result.split()[0], "🎾 No court found")
+
+
 def cmd_remove(args) -> int:
+    """Stop requests: by day (Saturday, 10/31), by id (5b37b0), or 'all'."""
     reqs = plan.load(REQUESTS)
-    keep = [] if args.id == "all" else [r for r in reqs if r.id != args.id]
+    key = (args.id or "").strip().lstrip("[").rstrip("]")
+    try:
+        day = plan.parse_day(key, datetime.now(tz()).date())
+    except ValueError:
+        day = None
+    keep = [] if key.lower() == "all" else [r for r in reqs if r.id != key and r.day != day]
     if len(keep) == len(reqs):
-        log(f"no request with id {args.id}")
+        notify("🎾 Nothing stopped", f"No request matches {key!r}.")
+        cmd_list(args)
         return 1
     plan.save(REQUESTS, keep)
     log(f"removed {len(reqs) - len(keep)} request(s)")
     return cmd_list(args)                          # pushes the remaining list
+
+
+def bookings_text(items: list[ltapi.Reservation]) -> str:
+    if not items:
+        return "No upcoming reservations."
+    lines = []
+    for n, r in enumerate(items, 1):
+        note = "" if r.can_cancel else "  (too late to cancel)"
+        lines.append(f"{n}. {r.label()}{note}")
+    return "\n".join(lines)
+
+
+def cmd_bookings(args) -> int:
+    """Your upcoming Life Time reservations (read-only)."""
+    sess = Session()
+    sess.login()
+    items = ltapi.my_reservations(sess.api)
+    text = bookings_text(items)
+    if items:
+        text += "\n\nTo cancel one: 🎾 Tennis → Cancel a booking, and enter its date (e.g. " \
+                f"{items[0].start:%-m/%-d})."
+    notify("🎾 Your court bookings", text)
+    return 0
+
+
+def pick_booking(items: list[ltapi.Reservation], day: str, time_text: str, today) -> tuple[list, str]:
+    """Bookings matching what the member typed: a list number (1, 2...), a date
+    (10/31) or a weekday (Saturday = the next one), optionally narrowed by a time."""
+    day = (day or "").strip()
+    if day.isdigit() and 1 <= int(day) <= len(items) and len(day) <= 2:
+        return [items[int(day) - 1]], ""
+    try:
+        want = plan.parse_day(day, today)
+    except ValueError as exc:
+        return [], str(exc)
+    if want in plan.WEEKDAYS:
+        hits = [r for r in items if r.start.strftime("%A").lower() == want]
+        hits = [r for r in hits if r.start.date() == hits[0].start.date()] if hits else []
+    else:
+        hits = [r for r in items if r.start.date().isoformat() == want]
+    if time_text and len(hits) > 1:
+        t = plan.parse_time(time_text)
+        hits = [r for r in hits if r.start.strftime("%H:%M") == t] or hits
+    return hits, ""
+
+
+def cmd_cancel(args) -> int:
+    """Cancel one of your reservations, chosen by date (and time if needed)."""
+    sess = Session()
+    sess.login()
+    items = ltapi.my_reservations(sess.api)
+    today = datetime.now(tz()).date()
+    hits, problem = pick_booking(items, args.day, args.time, today)
+    if problem or not hits:
+        notify("🎾 Nothing cancelled", (problem or f"No booking found for {args.day!r}.")
+               + "\n\nYour bookings:\n" + bookings_text(items))
+        return 1
+    if len(hits) > 1:
+        notify("🎾 Nothing cancelled - which one?",
+               "You have more than one booking that day; enter its time too (e.g. 7am):\n"
+               + bookings_text(hits))
+        return 1
+    res = hits[0]
+    if not res.can_cancel:
+        notify("🎾 Too late to cancel", f"{res.label()}: {res.too_late_message} "
+               + (f"Call the club at {res.club_phone}." if res.club_phone else ""))
+        return 1
+    ok, why = ltapi.cancel_reservation(sess.api, res, log)
+    if ok:
+        still = [r for r in ltapi.my_reservations(sess.api)
+                 if r.start == res.start and r.court == res.court]
+        if still:
+            ok, why = False, "Life Time accepted the request but the booking is still listed"
+    if ok:
+        notify("🎾 Booking cancelled", f"Cancelled: {res.label()}")
+        return 0
+    notify("🎾 Couldn't cancel online",
+           f"{res.label()} is still booked. Life Time said: {(why or 'no reason given').rstrip('.')}.\n"
+           + (f"Call the club to cancel: {res.club_phone}" if res.club_phone
+              else "Cancel it in the Life Time app or by calling the club."))
+    return 1
 
 
 def cmd_list(args, push: bool = True) -> int:
@@ -385,7 +481,10 @@ def cmd_list(args, push: bool = True) -> int:
     for line in lines or ["no court requests on file"]:
         log(line)
     if push and os.environ.get("NTFY_TOPIC"):
-        notify("Tennis requests", "\n".join(lines) or "No court requests on file")
+        text = "\n".join(f"• {line}" for line in lines) or "No weekly requests."
+        if lines:
+            text += "\n\nTo stop one: 🎾 Tennis → Stop a weekly request, and enter its day (e.g. Saturday)."
+        notify("🎾 Your weekly requests", text)
     return 0
 
 
@@ -399,6 +498,10 @@ def main() -> int:
         s.add_argument("--flex", type=int, default=90)
         s.add_argument("--courts", default="", help="only these courts, e.g. '4,5' (blank = any)")
     sub.add_parser("remove").add_argument("--id", required=True)
+    sub.add_parser("bookings")
+    c = sub.add_parser("cancel")
+    c.add_argument("--day", required=True)
+    c.add_argument("--time", default="")
     sub.add_parser("list")
     sub.add_parser("probe")
     sub.add_parser("discover")
@@ -407,13 +510,14 @@ def main() -> int:
     try:
         return run(args)
     except ValueError as exc:                    # a day or time it couldn't read
-        notify("Court bot: couldn't read that", str(exc))
+        notify("🎾 Couldn't read that", str(exc))
         return 1
 
 
 def run(args) -> int:
     return {"add": cmd_add, "try": cmd_try, "remove": cmd_remove, "list": cmd_list,
-            "probe": cmd_probe, "discover": cmd_discover, "check": cmd_check, "booktest": cmd_booktest}[args.cmd](args)
+            "probe": cmd_probe, "discover": cmd_discover,
+            "bookings": cmd_bookings, "cancel": cmd_cancel, "check": cmd_check, "booktest": cmd_booktest}[args.cmd](args)
 
 
 if __name__ == "__main__":
