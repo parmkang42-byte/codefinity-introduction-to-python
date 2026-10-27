@@ -297,7 +297,7 @@ def cmd_discover(args) -> int:
         for m in (reg.get("registeredMembers") or [])[:1]:
             log(f"  registeredMember keys: {sorted(m)}")
             for cta in (m.get("editCtas") or [])[:4]:
-                log(f"  editCta: { {k: (mask(v) if 'id' in k.lower() else v) for k, v in cta.items()} if isinstance(cta, dict) else mask(cta)}")
+                log("  editCta: " + re.sub(r"\d", "9", str(cta))[:400])
     return 0
 
 
