@@ -21,6 +21,7 @@ import os
 import re
 import sys
 import time as time_mod
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -249,6 +250,44 @@ def cmd_probe(args) -> int:
     return 0
 
 
+ACCOUNT_PAGES = ("/account/my-reservations.html", "/account/reservations.html",
+                 "/account/my-schedule.html", "/account/schedule.html")
+LIST_HINTS = re.compile(r"registration|reservation|schedule|upcoming|member|cancel", re.I)
+
+
+def endpoint_catalog(js: str, name: str) -> None:
+    """Log the API endpoints a Life Time page script defines (names, and the
+    code around the ones that look like 'my reservations' / cancel)."""
+    keys = sorted(set(re.findall(r'key:"([A-Za-z0-9_.-]+-(?:get|post|put|delete|patch)[A-Za-z0-9_-]*)"', js)))
+    log(f"[{name}] {len(js)} bytes, {len(keys)} endpoints: {keys[:80]}")
+    shown = 0
+    for k in keys:
+        if LIST_HINTS.search(k) and shown < 25:
+            m = re.search(re.escape(f'key:"{k}"'), js)
+            log(f"[{name}] {k}: {' '.join(js[m.start():m.end() + 420].split())}")
+            shown += 1
+    for word in ("/registrations", "upcoming", "myReservations", "my-reservations"):
+        for n, hit in enumerate(re.finditer(re.escape(word), js)):
+            if n >= 2:
+                break
+            log(f"[{name}] code [{word}] #{n + 1}: {' '.join(js[max(0, hit.start() - 250):hit.end() + 350].split())}")
+
+
+def cmd_discover(args) -> int:
+    """Read-only: find how Life Time lists a member's reservations, by reading
+    the public scripts of the booking page and the account pages. No login."""
+    url = env("LT_BOOKING_URL")
+    endpoint_catalog(ltapi.fetch_app_js(url), "booking app")
+    for path in ACCOUNT_PAGES:
+        page = urllib.parse.urljoin(url, path)
+        try:
+            for js_url, js in ltapi.page_scripts(page, log):
+                endpoint_catalog(js, f"{path} {urllib.parse.urlsplit(js_url).path.rsplit('/', 1)[-1]}")
+        except Exception as exc:
+            log(f"{path}: {str(exc)[:120]}")
+    return 0
+
+
 def cmd_booktest(args) -> int:
     """End-to-end check: really book the best slot for a date, then cancel it at once."""
     req = new_request(args)
@@ -358,6 +397,7 @@ def main() -> int:
     sub.add_parser("remove").add_argument("--id", required=True)
     sub.add_parser("list")
     sub.add_parser("probe")
+    sub.add_parser("discover")
     sub.add_parser("check").add_argument("--lookahead", type=int, default=65)
     args = p.parse_args()
     try:
@@ -369,7 +409,7 @@ def main() -> int:
 
 def run(args) -> int:
     return {"add": cmd_add, "try": cmd_try, "remove": cmd_remove, "list": cmd_list,
-            "probe": cmd_probe, "check": cmd_check, "booktest": cmd_booktest}[args.cmd](args)
+            "probe": cmd_probe, "discover": cmd_discover, "check": cmd_check, "booktest": cmd_booktest}[args.cmd](args)
 
 
 if __name__ == "__main__":
