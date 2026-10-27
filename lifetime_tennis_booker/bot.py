@@ -274,31 +274,21 @@ def endpoint_catalog(js: str, name: str) -> None:
 
 
 def cmd_discover(args) -> int:
-    """Read-only: find how Life Time lists a member's reservations - from the
-    public page scripts, plus GETs of the reservations endpoint (logs only the
-    reply's structure, never its values)."""
-    url = env("LT_BOOKING_URL")
-    js = ltapi.fetch_app_js(url)
-    for word in ("handleCtaClicked(s){", 'type==="cancel"', "deleteCancel(this", "deleteCancel(e", "deleteCancel(t"):
-        for n, hit in enumerate(re.finditer(re.escape(word), js)):
-            if n >= 3:
-                break
-            log(f"use [{word}] #{n + 1}: {' '.join(js[max(0, hit.start() - 600):hit.end() + 600].split())}")
+    """Read-only: show the cancel rules Life Time attaches to each upcoming
+    reservation (no names, ids or booking references are logged)."""
     sess = Session()
     sess.login()
     status, body = ltapi._request("GET", f"{sess.api.apim_url}ux/web-schedules/v3/reservations",
                                   ltapi.base_headers(sess.api))
-    mask = lambda v: re.sub(r"[A-Za-z]", "a", re.sub(r"\d", "9", str(v)))   # format, not value
     for r in (body or {}).get("results", [])[:3]:
         reg = r.get("registration") or {}
-        log(f"reservation: type={r.get('reservationType')!r} category={r.get('category')!r} "
-            f"eventName={r.get('eventName')!r} id~{mask(r.get('id'))} eventId~{mask(r.get('eventId'))}")
-        log(f"  registration keys: {sorted(reg)}; rules: {ltapi.shape(reg.get('rules'))[:400]}")
+        log(f"reservation: type={r.get('reservationType')!r} category={r.get('category')!r}")
+        rules = reg.get("rules") or {}
+        log(f"  start {str(r.get('start'))[:10]}~ rules: {rules}")
         for m in (reg.get("registeredMembers") or [])[:1]:
-            log(f"  registeredMember keys: {sorted(m)}")
-            log(f"  attendeeId~{mask(m.get('attendeeId'))} id~{mask(m.get('id'))}")
-            for cta in (m.get("cancelCtas") or [])[:4]:
-                log("  cancelCta: " + re.sub(r"\d", "9", str(cta))[:400])
+            for cta in (m.get("cancelCtas") or []):
+                log(f"  cancel option: method={cta.get('method')!r} disabled={cta.get('disabled')!r} "
+                    f"mode={cta.get('registrationMode')!r} text={cta.get('text')!r}")
     return 0
 
 
