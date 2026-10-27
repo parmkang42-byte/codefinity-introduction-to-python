@@ -37,6 +37,7 @@ class Request:
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:6])
     booked: list[str] = field(default_factory=list)   # play dates already booked/attempted
     courts: list[int] = field(default_factory=list)   # only these court numbers (empty = any)
+    later_only: bool = False    # "9 or later": nothing before the preferred time
 
     @property
     def weekly(self) -> bool:
@@ -50,7 +51,13 @@ class Request:
         when = (f"every {self.day.capitalize()}" if self.weekly
                 else f"{date.fromisoformat(self.day):%a %b %-d, %Y}")
         where = f", Court {' or '.join(map(str, self.courts))} only" if self.courts else ""
-        return f"[{self.id}] {when} around {to_12h(self.preferred_time())} (±{self.flex} min){where}"
+        t = to_12h(self.preferred_time())
+        span = f"{t} or later (up to +{self.flex} min)" if self.later_only else f"around {t} (±{self.flex} min)"
+        return f"[{self.id}] {when} {span}{where}"
+
+    def earliest_offset(self) -> int:
+        """Minutes before the preferred time that are still OK."""
+        return 0 if self.later_only else self.flex
 
 
 @dataclass
@@ -119,6 +126,16 @@ def parse_day(text: str, today: date | None = None) -> str:
     raise ValueError(f"can't read day {text!r} (try Saturday, 10/10 or 2026-10-10)")
 
 
+LATER_RE = re.compile(r"\s*(\+|(or|and)?\s*(later|after|onwards?))\s*$", re.I)
+
+
+def parse_time_request(text: str) -> tuple[str, bool]:
+    """'9', '9am+', '9 or later' -> ('09:00', later_only)."""
+    t = (text or "").strip()
+    later = bool(LATER_RE.search(t))
+    return parse_time(LATER_RE.sub("", t) if later else t), later
+
+
 def parse_courts(text: str) -> list[int]:
     """'5,6', '5 or 6', 'Court 5, Court 6' -> [5, 6]; '' or 'any' -> [] (any court)."""
     return sorted({int(n) for n in re.findall(r"\d+", text or "")})
@@ -164,8 +181,9 @@ def reject_reason(slot: Slot, req: Request, play_date: date, tz: ZoneInfo, now: 
     pref = datetime.combine(play_date, req.preferred_time(), tzinfo=tz)
     if slot.start.date() != play_date:
         return "different day"
-    if abs((slot.start - pref).total_seconds()) > req.flex * 60:
-        return f"outside ±{req.flex} min"
+    delta = (slot.start - pref).total_seconds()
+    if delta < -req.earliest_offset() * 60 or delta > req.flex * 60:
+        return "outside the time range"
     if req.courts and court_number(slot.court) not in req.courts:
         return "not a requested court"
     if slot.duration not in DURATIONS:

@@ -24,7 +24,8 @@ notification in about 20 seconds.
 
 Typing rules: a date can be `10/31`, `Oct 31` or `10/31/2026` (no year = the
 next one). A time can be `8`, `8:00 AM`, `7p`, `4:30pm` or `18:30`; a number on
-its own is the 24-hour clock (`8` = 8 AM, `18` = 6 PM). **Courts** `4,5` limits
+its own is the 24-hour clock (`8` = 8 AM, `18` = 6 PM). Add `+` (or "or later") for that time or later only: `9+` means start
+at 9:00 at the earliest, up to the flex later (9:00–10:30 with flex 90). **Courts** `4,5` limits
 it to the ball-machine courts; blank means any court. **Flex** is how many
 minutes earlier or later are OK (default 90).
 

@@ -1,7 +1,7 @@
 [
   {
     "day": "saturday",
-    "time": "08:00",
+    "time": "09:00",
     "flex": 90,
     "id": "5b37b0",
     "booked": [
@@ -9,7 +9,8 @@
       "2026-10-24",
       "2026-10-31"
     ],
-    "courts": []
+    "courts": [],
+    "later_only": true
   },
   {
     "day": "sunday",

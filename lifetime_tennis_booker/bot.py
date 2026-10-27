@@ -97,7 +97,7 @@ class Session:
         pref_s = pref.hour * 3600 + pref.minute * 60
         # Each search returns courts starting at (about) startTime, so ask for
         # every half hour in the window, preferred time first.
-        offsets = sorted(range(-req.flex, req.flex + 1, 30), key=abs)
+        offsets = sorted(range(-req.earliest_offset(), req.flex + 1, 30), key=abs)
         starts = [pref_s + o * 60 for o in offsets if 0 <= pref_s + o * 60 < 24 * 3600]
         slots: list[plan.Slot] = []
         for dur in plan.DURATIONS:
@@ -176,8 +176,8 @@ def run_request(sess: Session, req: plan.Request, play_date) -> str:
                     "held": "Held (waiting for you to confirm in the app)"}[outcome]
             return f"{verb} {slot.court}, {slot.start:%a %b %-d, %-I:%M %p}, {slot.duration} min"
         if now >= last:
-            return (f"No court found for {play_date:%a %b %-d} within ±{req.flex} min of "
-                    f"{plan.to_12h(req.preferred_time())}" + sess.why_none(req, play_date, now))
+            return (f"No court found for {play_date:%a %b %-d} - {req.describe().split('] ', 1)[1]}"
+                    + sess.why_none(req, play_date, now))
         # Right at an opening, retry quickly for a minute (slots can appear a few
         # seconds late); otherwise wait for the next half-hour slot to open.
         if (now - act).total_seconds() % 1800 < 60:
@@ -326,8 +326,9 @@ def cmd_booktest(args) -> int:
 
 def new_request(args) -> plan.Request:
     today = datetime.now(tz()).date()
-    return plan.Request(plan.parse_day(args.day, today), plan.parse_time(args.time), args.flex,
-                        courts=plan.parse_courts(getattr(args, "courts", "")))
+    hhmm, later = plan.parse_time_request(args.time)
+    return plan.Request(plan.parse_day(args.day, today), hhmm, args.flex,
+                        courts=plan.parse_courts(getattr(args, "courts", "")), later_only=later)
 
 
 def cmd_add(args) -> int:
@@ -451,12 +452,15 @@ def cmd_cancel(args) -> int:
         return 1
     ok, why = ltapi.cancel_reservation(sess.api, res, log)
     if ok:
-        still = [r for r in ltapi.my_reservations(sess.api)
-                 if r.start == res.start and r.court == res.court]
-        if still:
-            ok, why = False, "Life Time accepted the request but the booking is still listed"
-    if ok:
-        notify("🎾 Booking cancelled", f"Cancelled: {res.label()}")
+        # Life Time accepts the cancel at once but its list can lag a few seconds.
+        for wait in (3, 5, 10, 15):
+            time_mod.sleep(wait)
+            if not [r for r in ltapi.my_reservations(sess.api)
+                    if r.start == res.start and r.court == res.court]:
+                notify("🎾 Booking cancelled", f"Cancelled: {res.label()}")
+                return 0
+        notify("🎾 Cancel sent", f"Life Time accepted the cancel for {res.label()}, but its list "
+               "hasn't updated yet. Check 🎾 Tennis → My bookings in a minute.")
         return 0
     notify("🎾 Couldn't cancel online",
            f"{res.label()} is still booked. Life Time said: {(why or 'no reason given').rstrip('.')}.\n"

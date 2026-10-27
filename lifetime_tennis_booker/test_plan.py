@@ -105,7 +105,7 @@ def test_reject_reason_explains_short_gaps():
     req = Request("2026-09-30", "18:00", 90)
     now = datetime(2026, 9, 28, 17, 0, tzinfo=PT)
     assert reject_reason(slot(play, "18:00", 60), req, play, PT, now) == "only 60 min free"
-    assert reject_reason(slot(play, "21:00", 120), req, play, PT, now) == "outside ±90 min"
+    assert reject_reason(slot(play, "21:00", 120), req, play, PT, now) == "outside the time range"
     assert reject_reason(slot(play, "18:30", 90), req, play, PT, now) is None
 
 
@@ -131,3 +131,22 @@ def test_old_saved_requests_still_load(tmp_path):
     p = tmp_path / "r.json"
     p.write_text('[{"day":"saturday","time":"08:00","flex":90,"id":"5b37b0","booked":[]}]')
     assert load(p)[0].courts == []
+
+
+@pytest.mark.parametrize("text,want", [("9", ("09:00", False)), ("9+", ("09:00", True)),
+                                       ("9am or later", ("09:00", True)), ("9:30 AM later", ("09:30", True)),
+                                       ("18:00 onwards", ("18:00", True)), ("7p", ("19:00", False))])
+def test_parse_time_request(text, want):
+    from plan import parse_time_request
+    assert parse_time_request(text) == want
+
+
+def test_later_only_never_books_before_the_time():
+    play = date(2026, 11, 7)
+    req = Request("saturday", "09:00", 90, later_only=True)
+    now = datetime(2026, 10, 30, 9, 0, 5, tzinfo=PT)
+    got = rank([slot(play, "08:30", 120), slot(play, "09:00", 90), slot(play, "10:00", 120),
+                slot(play, "10:30", 120, "Court 2"), slot(play, "11:00", 120, "Court 3")], req, play, PT, now)
+    assert [(s.start.strftime("%H:%M"), s.duration) for s in got] == [("10:00", 120), ("10:30", 120),
+                                                                        ("09:00", 90)]
+    assert req.describe().endswith("every Saturday 9:00 AM or later (up to +90 min)")
