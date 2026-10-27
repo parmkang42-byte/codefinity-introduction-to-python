@@ -279,24 +279,25 @@ def cmd_discover(args) -> int:
     reply's structure, never its values)."""
     url = env("LT_BOOKING_URL")
     js = ltapi.fetch_app_js(url)
-    for word in ('"ux-myReservations-get-v2"', '"ux-myReservations-get"', "getMyReservations",
-                 "reservationTypes", "uxr-delete-cancel\",{"):
+    for word in ("deleteCancel(", "editCtas", "cancelCta", "isCancel"):
         for n, hit in enumerate(re.finditer(re.escape(word), js)):
-            if n >= 4:
+            if n >= 3:
                 break
-            log(f"use [{word}] #{n + 1}: {' '.join(js[max(0, hit.start() - 500):hit.end() + 700].split())}")
-    # Read-only: what the reservations endpoints answer (structure only, no values).
+            log(f"use [{word}] #{n + 1}: {' '.join(js[max(0, hit.start() - 600):hit.end() + 600].split())}")
     sess = Session()
     sess.login()
-    today = datetime.now(tz()).date()
-    tries = [("v3", {}), ("v2", {}),
-             ("v3", {"start": today.isoformat(), "end": (today + timedelta(days=14)).isoformat()}),
-             ("v3", {"startDate": today.isoformat(), "endDate": (today + timedelta(days=14)).isoformat()})]
-    for ver, q in tries:
-        status, body = ltapi._request("GET", f"{sess.api.apim_url}ux/web-schedules/{ver}/reservations?"
-                                      + urllib.parse.urlencode(q), ltapi.base_headers(sess.api))
-        log(f"GET {ver}/reservations {sorted(q)}: HTTP {status}; "
-            + (f"shape: {ltapi.shape(body)[:1500]}" if status == 200 else f"reason: {ltapi.error_text(body)[:300]}"))
+    status, body = ltapi._request("GET", f"{sess.api.apim_url}ux/web-schedules/v3/reservations",
+                                  ltapi.base_headers(sess.api))
+    mask = lambda v: re.sub(r"[A-Za-z]", "a", re.sub(r"\d", "9", str(v)))   # format, not value
+    for r in (body or {}).get("results", [])[:3]:
+        reg = r.get("registration") or {}
+        log(f"reservation: type={r.get('reservationType')!r} category={r.get('category')!r} "
+            f"eventName={r.get('eventName')!r} id~{mask(r.get('id'))} eventId~{mask(r.get('eventId'))}")
+        log(f"  registration keys: {sorted(reg)}; rules: {ltapi.shape(reg.get('rules'))[:400]}")
+        for m in (reg.get("registeredMembers") or [])[:1]:
+            log(f"  registeredMember keys: {sorted(m)}")
+            for cta in (m.get("editCtas") or [])[:4]:
+                log(f"  editCta: { {k: (mask(v) if 'id' in k.lower() else v) for k, v in cta.items()} if isinstance(cta, dict) else mask(cta)}")
     return 0
 
 
