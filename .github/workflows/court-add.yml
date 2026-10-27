@@ -20,7 +20,7 @@ on:
         description: "Day — Book: 10/31 (once) or Saturday (every week). Cancel: the booking's date. Stop: the weekly day."
         required: false
       time:
-        description: "Time — 8, 7p, 4:30pm or 18:30 (a number alone is the 24-hour clock)"
+        description: "Time — 8, 7p, 4:30pm or 18:30 (a number alone is the 24-hour clock). Add + for that time or later: 9+"
         required: false
       courts:
         description: "Courts (optional) — 4,5 = the ball-machine courts. Blank = any court."
