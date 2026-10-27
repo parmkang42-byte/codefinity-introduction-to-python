@@ -279,7 +279,7 @@ def cmd_discover(args) -> int:
     reply's structure, never its values)."""
     url = env("LT_BOOKING_URL")
     js = ltapi.fetch_app_js(url)
-    for word in ("deleteCancel(", "editCtas", "cancelCta", "isCancel"):
+    for word in ("handleCtaClicked(s){", 'type==="cancel"', "deleteCancel(this", "deleteCancel(e", "deleteCancel(t"):
         for n, hit in enumerate(re.finditer(re.escape(word), js)):
             if n >= 3:
                 break
@@ -296,8 +296,9 @@ def cmd_discover(args) -> int:
         log(f"  registration keys: {sorted(reg)}; rules: {ltapi.shape(reg.get('rules'))[:400]}")
         for m in (reg.get("registeredMembers") or [])[:1]:
             log(f"  registeredMember keys: {sorted(m)}")
-            for cta in (m.get("editCtas") or [])[:4]:
-                log("  editCta: " + re.sub(r"\d", "9", str(cta))[:400])
+            log(f"  attendeeId~{mask(m.get('attendeeId'))} id~{mask(m.get('id'))}")
+            for cta in (m.get("cancelCtas") or [])[:4]:
+                log("  cancelCta: " + re.sub(r"\d", "9", str(cta))[:400])
     return 0
 
 
