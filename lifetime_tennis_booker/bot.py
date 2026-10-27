@@ -112,7 +112,7 @@ class Session:
         seen: dict[tuple, str] = {}
         for s in sorted(self.last_seen, key=lambda s: (s.start, -s.duration)):
             why = plan.reject_reason(s, req, play_date, tz(), now)
-            if why and not why.startswith("outside") and why != "not a requested court":
+            if why and why not in ("outside the time range", "not a requested court", "different day"):
                 seen.setdefault((s.court, s.start), f"{s.court} {s.start:%-I:%M %p} ({why})")
         return ("; free nearby but not usable: " + ", ".join(list(seen.values())[:6])) if seen else ""
 
