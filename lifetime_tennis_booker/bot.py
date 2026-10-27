@@ -274,17 +274,29 @@ def endpoint_catalog(js: str, name: str) -> None:
 
 
 def cmd_discover(args) -> int:
-    """Read-only: find how Life Time lists a member's reservations, by reading
-    the public scripts of the booking page and the account pages. No login."""
+    """Read-only: find how Life Time lists a member's reservations - from the
+    public page scripts, plus GETs of the reservations endpoint (logs only the
+    reply's structure, never its values)."""
     url = env("LT_BOOKING_URL")
-    endpoint_catalog(ltapi.fetch_app_js(url), "booking app")
-    for path in ACCOUNT_PAGES:
-        page = urllib.parse.urljoin(url, path)
-        try:
-            for js_url, js in ltapi.page_scripts(page, log):
-                endpoint_catalog(js, f"{path} {urllib.parse.urlsplit(js_url).path.rsplit('/', 1)[-1]}")
-        except Exception as exc:
-            log(f"{path}: {str(exc)[:120]}")
+    js = ltapi.fetch_app_js(url)
+    for word in ('"ux-myReservations-get-v2"', '"ux-myReservations-get"', "getMyReservations",
+                 "reservationTypes", "uxr-delete-cancel\",{"):
+        for n, hit in enumerate(re.finditer(re.escape(word), js)):
+            if n >= 4:
+                break
+            log(f"use [{word}] #{n + 1}: {' '.join(js[max(0, hit.start() - 500):hit.end() + 700].split())}")
+    # Read-only: what the reservations endpoints answer (structure only, no values).
+    sess = Session()
+    sess.login()
+    today = datetime.now(tz()).date()
+    tries = [("v3", {}), ("v2", {}),
+             ("v3", {"start": today.isoformat(), "end": (today + timedelta(days=14)).isoformat()}),
+             ("v3", {"startDate": today.isoformat(), "endDate": (today + timedelta(days=14)).isoformat()})]
+    for ver, q in tries:
+        status, body = ltapi._request("GET", f"{sess.api.apim_url}ux/web-schedules/{ver}/reservations?"
+                                      + urllib.parse.urlencode(q), ltapi.base_headers(sess.api))
+        log(f"GET {ver}/reservations {sorted(q)}: HTTP {status}; "
+            + (f"shape: {ltapi.shape(body)[:1500]}" if status == 200 else f"reason: {ltapi.error_text(body)[:300]}"))
     return 0
 
 
