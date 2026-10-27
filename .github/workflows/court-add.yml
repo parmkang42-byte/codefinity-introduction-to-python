@@ -1,28 +1,47 @@
-name: "🎾 Court: add request"
+name: "🎾 Tennis"
 
+# The one phone form for everything. (The file keeps its old name so existing
+# home-screen shortcuts to .../workflows/court-add.yml open this menu.)
 on:
   workflow_dispatch:
     inputs:
+      what:
+        description: "What would you like to do?"
+        type: choice
+        options:
+          - "My bookings"
+          - "Book a court"
+          - "Cancel a booking"
+          - "My weekly requests"
+          - "Stop a weekly request"
+          - "What's free? (never books)"
+        default: "My bookings"
       day:
-        description: "Day: Saturday (repeats weekly) or a date like 10/10 or Oct 10 (once; books now if already open)"
-        required: true
+        description: "Day — Book: 10/31 (once) or Saturday (every week). Cancel: the booking's date. Stop: the weekly day."
+        required: false
       time:
-        description: "About what time? 8, 8:00 AM, 7pm, 18:30 or 1830 (no am/pm = 24-hour clock)"
-        required: true
+        description: "Time — 8, 7p, 4:30pm or 18:30 (a number alone is the 24-hour clock)"
+        required: false
+      courts:
+        description: "Courts (optional) — 4,5 = the ball-machine courts. Blank = any court."
+        required: false
       flex:
-        description: "Minutes earlier/later that are OK"
+        description: "Book: minutes earlier or later that are OK"
         type: choice
         options: ["90", "60", "30", "0"]
         default: "90"
-      courts:
-        description: "Only these courts, e.g. 4,5 for the ball-machine courts (blank = any court)"
-        required: false
 
 permissions:
   contents: write
 
 jobs:
-  add:
+  tennis:
     uses: ./.github/workflows/court-bot.yml
-    with: {action: add, day: "${{ inputs.day }}", time: "${{ inputs.time }}", flex: "${{ inputs.flex }}", courts: "${{ inputs.courts }}"}
+    with:
+      action: ${{ inputs.what == 'Book a court' && 'add' || inputs.what == 'Cancel a booking' && 'cancel' || inputs.what == 'My weekly requests' && 'list' || inputs.what == 'Stop a weekly request' && 'remove' || startsWith(inputs.what, 'What') && 'try' || 'bookings' }}
+      day: ${{ inputs.day }}
+      time: ${{ inputs.time }}
+      flex: ${{ inputs.flex }}
+      courts: ${{ inputs.courts }}
+      id: ${{ inputs.day }}
     secrets: inherit
