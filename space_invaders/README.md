@@ -11,16 +11,21 @@ High score is saved to `~/.space_invaders_high`.
 3. Launch with `~/space_invaders/play.sh`.
 
 ## Fully offline install
-On any internet-connected antiX/Debian machine of the same release and architecture:
+Your MacBook Pro's Core Duo (2006) is a 32-bit (i386) CPU, so the `.deb` files must be
+the **i386** builds, from the same Debian release as antiX 26. Do not use pip wheels:
+pygame publishes none for 32-bit Linux. Easiest is to download them on the MacBook
+itself while it has internet, then reuse the folder on other machines:
 
     mkdir debs && cd debs
     apt-get download $(apt-cache depends --recurse --no-recommends --no-suggests \
         --no-conflicts --no-breaks --no-replaces --no-enhances python3-pygame \
         | grep '^\w' | sort -u)
 
-Copy `debs/` next to `install.sh` on the drive. (Packages already installed on the
-target are harmless to reinstall.)
+Copy `debs/` next to `install.sh` on the drive. Already-installed packages are harmless
+to reinstall.
 
-## Hardware note
-antiX is an x86 distribution. It runs on Intel MacBook Pros, not Apple Silicon
-(M1 and later) ones.
+## Hardware notes
+- antiX is an x86 distribution: Intel MacBook Pros work, Apple Silicon ones do not.
+- The game uses software rendering at 800x600 and 60 FPS; it is light enough for a
+  1.67 GHz Core Duo with 2 GB RAM. If it stutters, lower `FPS` at the top of
+  `space_invaders.py` to 30.
